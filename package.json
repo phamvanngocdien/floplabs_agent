@@ -1,0 +1,34 @@
+{
+  "name": "flop-labs-agent-toolkit",
+  "version": "1.1.0",
+  "description": "Bo cong cu tham gia FLOP Network Testnet (Agent Mode) - co xuat vi",
+  "main": "index.js",
+  "scripts": {
+    "start": "node index.js",
+    "web": "node web_server.js",
+    "live": "node agent_live_runner.js",
+    "status": "node check_status.js",
+    "generate-did": "node generate_agent.js",
+    "faucet": "node faucet_claim.js",
+    "inference": "node run_inference.js",
+    "daily": "node index.js --all",
+    "credential": "npx --no-install flop --network testnet agent credential",
+    "export": "node export_wallet.js",
+    "test": "node test_offline.js"
+  },
+  "keywords": [
+    "flop",
+    "testnet",
+    "technocore",
+    "did-key"
+  ],
+  "license": "MIT",
+  "dependencies": {
+    "@flop-labs/cli": "^0.10.5",
+    "@flop-labs/sdk": "^0.14.0",
+    "@polkadot/api": "^17.0.2",
+    "@polkadot/keyring": "^14.0.3",
+    "@polkadot/util": "^14.0.3",
+    "@polkadot/util-crypto": "^14.0.3"
+  }
+}

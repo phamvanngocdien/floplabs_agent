@@ -1,0 +1,26 @@
+# Dependencies
+node_modules/
+
+# Private wallet, keys, keystores & session secrets (NEVER commit)
+agent_identity.json
+agent_identity.backup-*.json
+*.keystore.json
+wallet_export*.json
+purchase_intent*.json
+secrets/
+*.key
+*.pem
+
+# Environment variables
+.env
+.env.*
+!.env.example
+
+# Personal runtime history (contains your SS58 address & DID)
+claim_history.json
+inference_history.json
+
+# OS & logs
+*.log
+.DS_Store
+Thumbs.db

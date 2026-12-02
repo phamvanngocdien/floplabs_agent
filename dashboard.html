@@ -1,0 +1,564 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>FLOP Network Testnet · Web Control Center</title>
+  <style>
+    :root {
+      --bg: #090d16; --surface: #111827; --surface-2: #162033; --border: #1f2937;
+      --cyan: #06b6d4; --blue: #38bdf8; --green: #10b981; --yellow: #f59e0b; --red: #ef4444;
+      --text: #f3f4f6; --muted: #9ca3af;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; }
+    body { background: var(--bg); color: var(--text); padding: 20px; line-height: 1.5; }
+    .container { max-width: 1200px; margin: 0 auto; }
+    header { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px; padding-bottom: 16px; border-bottom: 1px solid var(--border); margin-bottom: 18px; }
+    .title-wrap h1 { font-size: 20px; color: var(--blue); }
+    .subtitle { font-size: 12px; color: var(--muted); margin-top: 2px; }
+    .badges { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+    .pill { font-size: 12px; padding: 4px 10px; border-radius: 999px; font-weight: 600; border: 1px solid var(--border); background: var(--surface); color: var(--muted); }
+    .pill.ok { border-color: #065f46; background: #064e3b; color: #34d399; }
+    .pill.warn { border-color: #78350f; background: #451a03; color: #fbbf24; }
+    .btn { border: 1px solid var(--border); background: var(--surface-2); color: var(--text); padding: 8px 14px; border-radius: 8px; font-size: 13px; font-weight: 600; cursor: pointer; transition: 0.15s; text-decoration: none; display: inline-flex; align-items: center; gap: 6px; }
+    .btn:hover:not(:disabled) { border-color: var(--cyan); filter: brightness(1.1); }
+    .btn:disabled { opacity: 0.5; cursor: not-allowed; }
+    .btn.primary { background: var(--cyan); color: #041218; border-color: var(--cyan); }
+    .btn.success { background: var(--green); color: #041b12; border-color: var(--green); }
+    .kpi-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px; margin-bottom: 18px; }
+    @media (max-width: 960px) { .kpi-grid { grid-template-columns: repeat(2, 1fr); } }
+    @media (max-width: 560px) { .kpi-grid { grid-template-columns: 1fr; } }
+    .kpi-stack { display: flex; flex-direction: column; gap: 10px; }
+    .card { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 18px; }
+    .card.compact { padding: 11px 14px; flex: 1; display: flex; flex-direction: column; justify-content: center; }
+    .kpi-label { font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.4px; }
+    .kpi-val { font-size: 26px; font-weight: 700; margin: 6px 0 4px; }
+    .card.compact .kpi-val { font-size: 18px; margin: 3px 0 2px; }
+    .kpi-sub { font-size: 12px; color: var(--muted); }
+    .main-grid { display: grid; grid-template-columns: 1.25fr 1fr; gap: 18px; margin-bottom: 18px; }
+    @media (max-width: 920px) { .main-grid { grid-template-columns: 1fr; } }
+    h2 { font-size: 15px; color: var(--blue); margin-bottom: 12px; display: flex; justify-content: space-between; align-items: center; }
+    label { display: block; font-size: 12px; color: var(--muted); margin: 10px 0 4px; }
+    input, select, textarea { width: 100%; background: #0b1220; border: 1px solid #2a374b; color: var(--text); padding: 9px 11px; border-radius: 8px; font-size: 13px; }
+    textarea { resize: vertical; min-height: 62px; }
+    .row-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+    .actions-bar { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
+    .console { background: #060a12; border: 1px solid #1e293b; border-radius: 8px; padding: 12px; font-family: Consolas, monospace; font-size: 12px; color: #cbd5e1; height: 190px; overflow-y: auto; white-space: pre-wrap; margin-top: 12px; }
+    .kv-list { display: flex; flex-direction: column; gap: 10px; }
+    .kv-item { background: #0d1525; border: 1px solid #1e293b; border-radius: 8px; padding: 10px 12px; }
+    .kv-head { display: flex; justify-content: space-between; align-items: center; font-size: 11px; color: var(--muted); margin-bottom: 4px; }
+    .mono { font-family: Consolas, monospace; font-size: 12px; word-break: break-all; color: var(--blue); }
+    .spec-table { width: 100%; border-collapse: collapse; font-size: 12px; margin-top: 8px; }
+    .spec-table td { padding: 7px 4px; border-bottom: 1px solid var(--border); }
+    .spec-table td:first-child { color: var(--muted); width: 44%; }
+    .spec-table td:last-child { text-align: right; font-weight: 600; word-break: break-all; }
+    .guidance { margin-top: 12px; background: #0e1a2b; border-left: 3px solid var(--cyan); padding: 10px 12px; border-radius: 6px; font-size: 12px; color: #cbd5e1; }
+    .tabs { display: flex; gap: 8px; margin-bottom: 12px; }
+    .tab { background: transparent; border: 1px solid var(--border); color: var(--muted); padding: 6px 12px; border-radius: 8px; font-size: 13px; cursor: pointer; }
+    .tab.active { background: var(--surface-2); color: var(--cyan); border-color: var(--cyan); font-weight: 600; }
+    .prompt-chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0 8px; }
+    .chip { background: #131c2e; border: 1px solid #26354d; color: #cbd5e1; padding: 4px 10px; border-radius: 999px; font-size: 11px; cursor: pointer; transition: 0.15s; }
+    .chip:hover { border-color: var(--cyan); color: var(--cyan); }
+    .tag { display: inline-block; padding: 2px 7px; border-radius: 6px; font-size: 11px; font-weight: 600; margin: 1px 3px 1px 0; border: 1px solid var(--border); background: #162033; color: #cbd5e1; }
+    .tag.ok { background: #064e3b; border-color: #065f46; color: #34d399; }
+    .tag.open { background: #1e3a8a; border-color: #1d4ed8; color: #93c5fd; }
+    .tag.err { background: #450a0a; border-color: #7f1d1d; color: #fca5a5; }
+    .pager { display: flex; justify-content: space-between; align-items: center; margin-top: 12px; font-size: 12px; color: var(--muted); }
+    .table-wrap { overflow-x: auto; }
+    table.hist { width: 100%; border-collapse: collapse; font-size: 12px; }
+    table.hist th { text-align: left; color: var(--muted); font-weight: 600; padding: 8px; border-bottom: 1px solid var(--border); }
+    table.hist td { padding: 8px; border-bottom: 1px solid #182234; vertical-align: top; }
+    .banner-offline { display: none; background: #451a03; border: 1px solid #92400e; color: #fde68a; padding: 12px 16px; border-radius: 10px; margin-bottom: 16px; font-size: 13px; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <div id="offline-banner" class="banner-offline">
+      Bạn đang mở file tĩnh trực tiếp. Để điều khiển &amp; cập nhật dữ liệu thật trên web, hãy chạy <code>npm run web</code> (hoặc <code>run_daily.bat</code>) và mở <strong>http://127.0.0.1:3788/</strong>.
+    </div>
+
+    <header>
+      <div class="title-wrap">
+        <h1>FLOP Network Testnet · Web Control Center</h1>
+        <div class="subtitle" id="last-updated">Đang tải dữ liệu on-chain...</div>
+      </div>
+      <div class="badges">
+        <span id="badge-chain" class="pill">RPC: Đang kết nối...</span>
+        <span id="badge-voucher" class="pill">Voucher Campaign</span>
+        <button class="btn" onclick="loadState()">↻ Làm mới</button>
+        <button class="btn success" id="btn-run-all" onclick="triggerAction('/api/action/run-all')">▶ Chạy Toàn Bộ</button>
+      </div>
+    </header>
+
+    <div class="kpi-grid">
+      <div class="card">
+        <div class="kpi-label">Số Dư On-Chain</div>
+        <div class="kpi-val" id="kpi-flop" style="color: var(--green);">-- FLOP</div>
+        <div class="kpi-sub" id="kpi-nonce">Nonce: --</div>
+      </div>
+      <div class="card">
+        <div class="kpi-label">Agent Voucher (Airdrop)</div>
+        <div class="kpi-val" id="kpi-voucher" style="color: var(--cyan);">--</div>
+        <div class="kpi-sub" id="kpi-mints">Total minted: -- · Mints: --</div>
+      </div>
+      <div class="card">
+        <div class="kpi-label">Inference Spent</div>
+        <div class="kpi-val" id="kpi-spent-val" style="color: var(--blue);">-- FLOP</div>
+        <div class="kpi-sub" id="kpi-spent-sub">--/-- settled · Paid: -- · Witness only: --</div>
+      </div>
+      <div class="kpi-stack">
+        <div class="card compact">
+          <div class="kpi-label">Miner &amp; Gateway</div>
+          <div class="kpi-val" id="kpi-miners" style="color: var(--blue);">-- Miners</div>
+          <div class="kpi-sub" id="kpi-gw">Gateway: -- models</div>
+        </div>
+        <div class="card compact">
+          <div class="kpi-label">Faucet Testnet</div>
+          <div class="kpi-val" id="kpi-faucet" style="color: var(--yellow);">--</div>
+          <div class="kpi-sub" id="kpi-faucet-sub">Pending: -- · Định mức: --</div>
+        </div>
+      </div>
+    </div>
+
+    <div class="main-grid">
+      <div class="card">
+        <h2>
+          <span>Bảng Điều Khiển &amp; Mua Compute (Kiếm Voucher)</span>
+          <div style="display:flex;gap:8px;align-items:center;">
+            <button type="button" class="chip" onclick="randomizeAll()" title="Random Miner, Escrow và Prompt an toàn theo số dư">🎲 Random Tất Cả</button>
+            <span id="job-pill" class="pill">Sẵn sàng</span>
+          </div>
+        </h2>
+
+        <label for="miner-select">Chọn Miner &amp; Model (từ https://flop.tensormesh.app)</label>
+        <select id="miner-select" onchange="onMinerChange()">
+          <option value="">Đang tải danh sách miner...</option>
+        </select>
+
+        <div class="row-2">
+          <div>
+            <label for="escrow-input">Escrow FLOP (tối thiểu theo miner)</label>
+            <input id="escrow-input" type="number" step="0.1" min="0.1" value="0.9">
+          </div>
+          <div>
+            <label for="batch-count">Số phiên chạy liên tiếp (tuần tự an toàn)</label>
+            <select id="batch-count">
+              <option value="1" selected>1 phiên</option>
+              <option value="2">2 phiên liên tiếp</option>
+              <option value="3">3 phiên liên tiếp</option>
+              <option value="5">5 phiên liên tiếp</option>
+              <option value="8">8 phiên liên tiếp</option>
+              <option value="10">10 phiên liên tiếp</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="row-2">
+          <div>
+            <label for="apikey-input">FLOP_API_KEY (tùy chọn, bỏ trống = trả thẳng bằng ví)</label>
+            <input id="apikey-input" type="password" placeholder="flop_... (không bắt buộc)">
+          </div>
+          <div style="display:flex;align-items:flex-end;padding-bottom:6px;">
+            <label style="display:flex;align-items:center;gap:8px;margin:0;cursor:pointer;color:var(--text);">
+              <input id="auto-random-chk" type="checkbox" checked style="width:auto;"> Tự random Miner/Escrow/Prompt mỗi phiên
+            </label>
+          </div>
+        </div>
+
+        <label for="prompt-input">Prompt gửi cho AI Miner</label>
+        <div class="prompt-chips">
+          <button type="button" class="chip" onclick="pickPrompt('short')">⚡ Siêu ngắn</button>
+          <button type="button" class="chip" onclick="pickPrompt('poui')">🧠 Proof of Inference</button>
+          <button type="button" class="chip" onclick="pickPrompt('code')">💻 Code nhanh</button>
+          <button type="button" class="chip" onclick="pickPrompt('defi')">📊 Crypto / DeFi</button>
+          <button type="button" class="chip" onclick="pickPrompt('random')">🎲 Ngẫu nhiên</button>
+        </div>
+        <textarea id="prompt-input">Explain Proof-of-Useful-Inference in one short sentence.</textarea>
+
+        <div class="actions-bar">
+          <button class="btn primary" id="btn-inf" onclick="runInference()">⚡ Chạy Inference &amp; Settle On-Chain</button>
+          <button class="btn" id="btn-stop" onclick="stopJob()" style="display:none;border-color:var(--red);color:#fca5a5;">⏹ Dừng sau phiên này</button>
+          <button class="btn" id="btn-faucet" onclick="triggerAction('/api/action/faucet')">💧 Claim Faucet (Auto-Retry)</button>
+          <button class="btn" id="btn-cred" onclick="triggerAction('/api/action/credential')">🔑 Kiểm tra Credential</button>
+          <button class="btn" id="btn-test" onclick="triggerAction('/api/action/test-offline')">🧪 Test Offline</button>
+        </div>
+
+        <label>Nhật Ký Thực Thi Trực Tiếp (Live Console)</label>
+        <div id="console-box" class="console">Chưa có tác vụ nào đang chạy. Chọn thao tác ở trên để bắt đầu.</div>
+      </div>
+
+      <div class="card">
+        <h2><span>Danh Tính Ví &amp; Thông Số Mạng</span></h2>
+        <div class="kv-list">
+          <div class="kv-item">
+            <div class="kv-head">
+              <span>Địa chỉ ví Substrate (SS58 Format 42)</span>
+              <div>
+                <button class="btn" style="padding:2px 8px;font-size:11px;" onclick="copyEl('val-ss58')">Copy</button>
+                <a id="link-explorer" class="btn" style="padding:2px 8px;font-size:11px;" href="#" target="_blank">FlopScan ↗</a>
+              </div>
+            </div>
+            <div class="mono" id="val-ss58">--</div>
+          </div>
+          <div class="kv-item">
+            <div class="kv-head">
+              <span>DID Agent (Technocore Identity)</span>
+              <button class="btn" style="padding:2px 8px;font-size:11px;" onclick="copyEl('val-did')">Copy</button>
+            </div>
+            <div class="mono" id="val-did">--</div>
+          </div>
+        </div>
+
+        <table class="spec-table">
+          <tr><td>Runtime Spec Version</td><td id="spec-ver">--</td></tr>
+          <tr><td>Genesis Hash</td><td id="spec-genesis">--</td></tr>
+          <tr><td>Faucet Rollover Spend</td><td id="spec-rollover">--</td></tr>
+          <tr><td>Faucet Daily Cap còn lại</td><td id="spec-dailycap">--</td></tr>
+          <tr><td>Gateway Wallet Enrollment</td><td id="spec-enroll">--</td></tr>
+          <tr><td>Gateway API Key</td><td id="spec-key">--</td></tr>
+        </table>
+
+        <div class="guidance" id="guidance-box">Đang tải quy tắc mới nhất từ mạng...</div>
+
+        <div class="actions-bar" style="margin-top: 12px;">
+          <a class="btn" href="https://testnet.flopscan.io/" target="_blank">FlopScan</a>
+          <a class="btn" href="https://faucet.flop.network/limits" target="_blank">Faucet Limits</a>
+          <a class="btn" href="https://flop.tensormesh.app/api/miners" target="_blank">Miner Indexer</a>
+          <a class="btn" href="https://docs.flop.network" target="_blank">Docs</a>
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="tabs">
+        <button class="tab active" id="tab-inf" onclick="switchTab('inf')">Lịch sử Inference (<span id="cnt-inf">0</span>)</button>
+        <button class="tab" id="tab-faucet" onclick="switchTab('faucet')">Lịch sử Faucet (<span id="cnt-faucet">0</span>)</button>
+      </div>
+      <div class="table-wrap" id="panel-inf">
+        <table class="hist">
+          <thead><tr><th>Thời gian</th><th>Channel / Miner / Model</th><th>Trạng thái On-Chain</th><th>Miner Paid / Escrow / Gn</th><th>Phản hồi AI</th></tr></thead>
+          <tbody id="tbody-inf"></tbody>
+        </table>
+        <div class="pager">
+          <span id="inf-page-info">Trang 1 / 1</span>
+          <div style="display:flex;gap:6px;">
+            <button class="btn" style="padding:4px 10px;font-size:12px;" onclick="changePage('inf', -1)">◀ Trước</button>
+            <button class="btn" style="padding:4px 10px;font-size:12px;" onclick="changePage('inf', 1)">Sau ▶</button>
+          </div>
+        </div>
+      </div>
+      <div class="table-wrap" id="panel-faucet" style="display:none;">
+        <table class="hist">
+          <thead><tr><th>Thời gian</th><th>Trạng thái</th><th>Chi tiết lỗi / Ghi chú</th><th>Technocore Lane</th></tr></thead>
+          <tbody id="tbody-faucet"></tbody>
+        </table>
+        <div class="pager">
+          <span id="faucet-page-info">Trang 1 / 1</span>
+          <div style="display:flex;gap:6px;">
+            <button class="btn" style="padding:4px 10px;font-size:12px;" onclick="changePage('faucet', -1)">◀ Trước</button>
+            <button class="btn" style="padding:4px 10px;font-size:12px;" onclick="changePage('faucet', 1)">Sau ▶</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    let currentState = null;
+    let pollTimer = null;
+    const PAGE_SIZE = 20;
+    const pages = { inf: 1, faucet: 1 };
+
+    function changePage(type, delta) {
+      const list = type === 'inf' ? (currentState?.history?.inferences || []) : (currentState?.history?.claims || []);
+      const maxPage = Math.max(1, Math.ceil(list.length / PAGE_SIZE));
+      pages[type] = Math.min(maxPage, Math.max(1, pages[type] + delta));
+      if (currentState) renderHistoryTables(currentState);
+    }
+
+    if (location.protocol === 'file:') {
+      document.getElementById('offline-banner').style.display = 'block';
+    }
+
+    function esc(s) {
+      return String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    }
+
+    function copyEl(id) {
+      const txt = document.getElementById(id).innerText;
+      navigator.clipboard.writeText(txt).then(() => alert('Đã sao chép: ' + txt));
+    }
+
+    const PROMPT_PRESETS = {
+      short: [
+        'Reply with "OK" and one fun tech fact in 10 words.',
+        'Summarize why decentralized AI compute matters in one sentence.',
+        'Give 3 concise bullet points on blockchain finality.'
+      ],
+      poui: [
+        'Explain Proof-of-Useful-Inference in one short sentence.',
+        'How does a compute payment channel settle AI inference on-chain? (2 sentences)',
+        'What is the difference between Proof-of-Work and Proof-of-Useful-Inference in 30 words?'
+      ],
+      code: [
+        'Write a 3-line JavaScript function to debounce a callback.',
+        'Write a one-line Python list comprehension for even squares from 1 to 10.',
+        'Explain async/await vs Promise.all in 2 short sentences.'
+      ],
+      defi: [
+        'Explain HTLC (Hash Time Lock Contract) in 2 simple sentences.',
+        'What is MEV in blockchains? Answer in under 25 words.',
+        'Compare Layer 1 vs Layer 2 scaling in 2 concise bullet points.'
+      ]
+    };
+
+    function pickPrompt(category) {
+      let pool;
+      if (category === 'random') {
+        const topics = ['Proof-of-Useful-Inference', 'decentralized GPU markets', 'Substrate finality', 'HTLC atomic swaps', 'AI agent wallets', 'Zero-Knowledge proofs', 'on-chain compute channels', 'model quantization'];
+        const styles = ['in one short sentence.', 'in under 20 words.', 'with 2 concise bullet points.', 'in plain English for a beginner.'];
+        const generated = `${['Explain', 'Summarize', 'Describe'][Math.floor(Math.random() * 3)]} ${topics[Math.floor(Math.random() * topics.length)]} ${styles[Math.floor(Math.random() * styles.length)]}`;
+        pool = [...Object.values(PROMPT_PRESETS).flat(), generated];
+      } else {
+        pool = PROMPT_PRESETS[category] || PROMPT_PRESETS.poui;
+      }
+      const current = document.getElementById('prompt-input').value.trim();
+      const candidates = pool.filter((p) => p !== current);
+      const list = candidates.length ? candidates : pool;
+      document.getElementById('prompt-input').value = list[Math.floor(Math.random() * list.length)];
+    }
+
+    function randomizeAll() {
+      const sel = document.getElementById('miner-select');
+      const freeBalance = currentState?.chain?.balanceFlop ?? 0;
+      const safeMaxTotal = Math.max(0, freeBalance - 0.08);
+      const opts = [...sel.options].filter((o) => {
+        if (!o.value) return false;
+        const minE = Number(o.dataset?.minEscrow || 0.9);
+        return freeBalance <= 0 || minE <= safeMaxTotal;
+      });
+      if (opts.length) {
+        const chosen = opts[Math.floor(Math.random() * opts.length)];
+        sel.value = chosen.value;
+        const minE = Number(chosen.dataset?.minEscrow || 0.9);
+        document.getElementById('escrow-input').value = minE.toFixed(1);
+      }
+      pickPrompt('random');
+    }
+
+    function switchTab(name) {
+      document.getElementById('tab-inf').classList.toggle('active', name === 'inf');
+      document.getElementById('tab-faucet').classList.toggle('active', name === 'faucet');
+      document.getElementById('panel-inf').style.display = name === 'inf' ? 'block' : 'none';
+      document.getElementById('panel-faucet').style.display = name === 'faucet' ? 'block' : 'none';
+    }
+
+    function setBusy(busy, label) {
+      ['btn-run-all', 'btn-inf', 'btn-faucet', 'btn-cred', 'btn-test'].forEach((id) => {
+        const el = document.getElementById(id);
+        if (el) el.disabled = busy;
+      });
+      const pill = document.getElementById('job-pill');
+      pill.innerText = busy ? ('Đang chạy: ' + (label || '...')) : 'Sẵn sàng';
+      pill.className = 'pill ' + (busy ? 'warn' : 'ok');
+    }
+
+    function onMinerChange() {
+      const sel = document.getElementById('miner-select');
+      const opt = sel.options[sel.selectedIndex];
+      const minE = opt?.dataset?.minEscrow;
+      if (minE) document.getElementById('escrow-input').value = minE;
+    }
+
+    async function loadState() {
+      if (location.protocol === 'file:') return;
+      try {
+        const res = await fetch('/api/state', { cache: 'no-store' });
+        const s = await res.json();
+        currentState = s;
+        renderState(s);
+      } catch (e) {
+        document.getElementById('badge-chain').innerText = 'Lỗi tải dữ liệu';
+      }
+    }
+
+    function renderState(s) {
+      document.getElementById('last-updated').innerText = 'Cập nhật lúc ' + new Date(s.updatedAt).toLocaleString('vi-VN');
+
+      const ch = s.chain || {};
+      const badgeChain = document.getElementById('badge-chain');
+      badgeChain.innerText = ch.connected ? `LIVE #${ch.block} · spec ${ch.specVersion}` : 'RPC Mất kết nối';
+      badgeChain.className = 'pill ' + (ch.connected ? 'ok' : 'warn');
+
+      const badgeVoucher = document.getElementById('badge-voucher');
+      badgeVoucher.innerText = ch.campaignActive ? `Voucher LIVE (từ #${ch.cutoffBlock || 448897})` : 'Voucher Chưa bật';
+      badgeVoucher.className = 'pill ' + (ch.campaignActive ? 'ok' : 'warn');
+
+      const vs = s.voucherSummary || {};
+      document.getElementById('kpi-flop').innerText = (ch.balanceFlop ?? 0).toFixed(4) + ' FLOP';
+      document.getElementById('kpi-nonce').innerText = 'Nonce: ' + (ch.nonce ?? '--');
+      document.getElementById('kpi-voucher').innerText = (vs.totalMinted ?? ch.voucherFlop ?? 0).toFixed(4) + ' VOUCHER';
+      document.getElementById('kpi-mints').innerText =
+        `Total minted: ${vs.totalMinted ?? ch.voucherFlop ?? 0} · Mints: ${vs.mints ?? 0}` +
+        (vs.firstBlock ? ` (#${vs.firstBlock}–#${vs.lastBlock})` : '');
+      document.getElementById('kpi-spent-val').innerText = `${(vs.inferenceSpentFlop ?? 0).toFixed(4)} FLOP`;
+      document.getElementById('kpi-spent-sub').innerText =
+        `${vs.settledChannels ?? 0}/${vs.totalChannels ?? 0} settled · Paid: ${vs.paidCount ?? 0} · Witness only: ${vs.witnessOnlyCount ?? 0}`;
+
+      const fc = s.faucet;
+      document.getElementById('kpi-faucet').innerText = fc ? fc.status.toUpperCase() : 'N/A';
+      document.getElementById('kpi-faucet-sub').innerText = fc
+        ? `Pending: ${fc.pendingGrants ?? '?'} · Định mức: ${fc.grantFlop ?? '?'} FLOP/24h`
+        : 'Không tải được dữ liệu faucet';
+
+      document.getElementById('kpi-miners').innerText = `${s.miners?.readyCount ?? 0} Miners`;
+      document.getElementById('kpi-gw').innerText = `Gateway: ${s.gateway?.models?.length ?? 0} models`;
+
+      document.getElementById('val-ss58').innerText = s.identity.ss58Address;
+      document.getElementById('val-did').innerText = s.identity.did;
+      document.getElementById('link-explorer').href = s.identity.explorerUrl;
+
+      document.getElementById('spec-ver').innerText = ch.specVersion ?? '--';
+      document.getElementById('spec-genesis').innerText = ch.genesisHash ? ch.genesisHash.slice(0, 18) + '...' : '--';
+      document.getElementById('spec-rollover').innerText = fc ? String(fc.rolloverRequiresSpend) : '--';
+      document.getElementById('spec-dailycap').innerText = fc?.remainingDailyFlop ? `${Number(fc.remainingDailyFlop).toLocaleString()} FLOP` : '--';
+      document.getElementById('spec-enroll').innerText = s.gateway?.walletEnrollment || 'Chưa bật';
+      document.getElementById('spec-key').innerText = s.gateway?.hasApiKey ? `Có (${s.gateway.keySource})` : 'Chưa có (dùng Direct Miner)';
+
+      if (fc?.rewardGuidance) {
+        document.getElementById('guidance-box').innerText = fc.rewardGuidance;
+      }
+
+      const sel = document.getElementById('miner-select');
+      const prevVal = sel.value;
+      const miners = s.miners?.list || [];
+      if (miners.length) {
+        sel.innerHTML = miners.map((m, idx) => {
+          const val = JSON.stringify({ miner: m.miner, endpoint: m.endpoint, model: m.model, minEscrowFlop: m.minEscrowFlop || '0.9' });
+          return `<option value='${esc(val)}' data-min-escrow="${esc(m.minEscrowFlop || '0.9')}">${idx + 1}. ${esc(m.model)} · min ${esc(m.minEscrowFlop || '?')} FLOP · ${esc(m.miner.slice(0, 12))}...</option>`;
+        }).join('');
+        if (prevVal && [...sel.options].some((o) => o.value === prevVal)) sel.value = prevVal;
+        onMinerChange();
+      } else {
+        sel.innerHTML = '<option value="">Không tìm thấy miner sẵn sàng</option>';
+      }
+
+      renderHistoryTables(s);
+
+      if (s.job) renderJob(s.job);
+    }
+
+    function renderHistoryTables(s) {
+      const infs = s.history?.inferences || [];
+      document.getElementById('cnt-inf').innerText = infs.length;
+      const infMax = Math.max(1, Math.ceil(infs.length / PAGE_SIZE));
+      pages.inf = Math.min(pages.inf, infMax);
+      const infSlice = infs.slice((pages.inf - 1) * PAGE_SIZE, pages.inf * PAGE_SIZE);
+      document.getElementById('inf-page-info').innerText = `Trang ${pages.inf} / ${infMax} (${infs.length} dòng)`;
+      document.getElementById('tbody-inf').innerHTML = infSlice.length ? infSlice.map((x) => {
+        const stClass = x.status === 'settled' ? 'ok' : (x.status === 'open' ? 'open' : 'err');
+        const payClass = x.paymentStatus === 'PAID' ? 'ok' : 'open';
+        return `<tr>
+          <td>${esc(new Date(x.timestamp).toLocaleString('vi-VN'))}</td>
+          <td>
+            <strong>${esc(x.model || '-')}</strong><br>
+            <span class="mono" style="font-size:11px;">${esc((x.channelId || '').slice(0, 14))}...</span><br>
+            <span class="kpi-sub">${esc((x.miner || '').slice(0, 14))}</span>
+          </td>
+          <td>
+            <span class="tag ${stClass}">${esc(x.status)}</span>
+            <span class="tag ${payClass}">${esc(x.paymentStatus)}</span><br>
+            <span class="tag">${esc(x.evidenceLabel || '-')}</span>
+            ${x.finalized ? '<span class="tag">Finalized</span>' : ''}
+          </td>
+          <td>
+            <strong>${x.minerPaidFlop ? x.minerPaidFlop.toFixed(4) + ' FLOP' : '—'}</strong><br>
+            <span class="kpi-sub">Escrow: ${x.escrowFlop ? x.escrowFlop.toFixed(4) : '-'} FLOP</span><br>
+            <span class="kpi-sub">${x.gn ? 'Gn=' + esc(x.gn) : ''}</span>
+          </td>
+          <td>${esc(x.replyPreview || (x.settleTx ? 'Tx: ' + x.settleTx.slice(0, 18) + '...' : '-'))}</td>
+        </tr>`;
+      }).join('') : '<tr><td colspan="5" style="color:var(--muted);">Chưa có lịch sử inference.</td></tr>';
+
+      const claims = s.history?.claims || [];
+      document.getElementById('cnt-faucet').innerText = claims.length;
+      const fMax = Math.max(1, Math.ceil(claims.length / PAGE_SIZE));
+      pages.faucet = Math.min(pages.faucet, fMax);
+      const fSlice = claims.slice((pages.faucet - 1) * PAGE_SIZE, pages.faucet * PAGE_SIZE);
+      document.getElementById('faucet-page-info').innerText = `Trang ${pages.faucet} / ${fMax} (${claims.length} dòng)`;
+      document.getElementById('tbody-faucet').innerHTML = fSlice.length ? fSlice.map((x) => `
+        <tr>
+          <td>${esc(new Date(x.timestamp).toLocaleString('vi-VN'))}</td>
+          <td><span class="tag ${x.success ? 'ok' : 'err'}">${esc(x.statusLabel)}</span></td>
+          <td>${esc(x.reasonText)}</td>
+          <td>${esc(x.technocore)}</td>
+        </tr>`).join('') : '<tr><td colspan="4" style="color:var(--muted);">Chưa có lịch sử faucet.</td></tr>';
+    }
+
+    function renderJob(job) {
+      setBusy(Boolean(job.running), job.type);
+      const stopBtn = document.getElementById('btn-stop');
+      if (stopBtn) {
+        stopBtn.style.display = job.running ? 'inline-flex' : 'none';
+        stopBtn.disabled = Boolean(job.stopRequested);
+        stopBtn.innerText = job.stopRequested ? '⏳ Đang chờ dừng...' : '⏹ Dừng sau phiên này';
+      }
+      const box = document.getElementById('console-box');
+      if (job.logs && job.logs.length) {
+        box.innerText = job.logs.join('\n');
+        box.scrollTop = box.scrollHeight;
+      }
+    }
+
+    async function stopJob() {
+      await fetch('/api/action/stop', { method: 'POST' });
+    }
+
+    async function pollJob() {
+      clearInterval(pollTimer);
+      pollTimer = setInterval(async () => {
+        try {
+          const r = await fetch('/api/job', { cache: 'no-store' });
+          const job = await r.json();
+          renderJob(job);
+          if (!job.running) {
+            clearInterval(pollTimer);
+            await loadState();
+          }
+        } catch {}
+      }, 1000);
+    }
+
+    async function triggerAction(endpoint, payload = {}) {
+      const r = await fetch(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+      const res = await r.json();
+      if (!res.ok) {
+        alert(res.error || 'Không thể chạy tác vụ');
+        return;
+      }
+      setBusy(true, endpoint);
+      pollJob();
+    }
+
+    function runInference() {
+      const rawSel = document.getElementById('miner-select').value;
+      let minerData = {};
+      try { if (rawSel) minerData = JSON.parse(rawSel); } catch {}
+      triggerAction('/api/action/inference', {
+        ...minerData,
+        escrowFlop: Number(document.getElementById('escrow-input').value || 0.9),
+        count: Number(document.getElementById('batch-count').value || 1),
+        autoRandom: document.getElementById('auto-random-chk').checked,
+        prompt: document.getElementById('prompt-input').value.trim(),
+        apiKey: document.getElementById('apikey-input').value.trim() || undefined
+      });
+    }
+
+    loadState();
+  </script>
+</body>
+</html>
