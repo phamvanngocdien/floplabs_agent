@@ -18,6 +18,11 @@ Mở **Menu tương tác** (`↑`/`↓` + `Enter` hoặc bấm số `1`–`9`):
 8. **Kiểm thử Offline** (`npm test`)
 9. **Mở FLOP Chat Web Local** (`http://127.0.0.1:8788/`)
 
+## Khởi chạy web
+```bash
+npm run web
+```
+
 ## Liên kết chính thức
 - **Docs:** [https://docs.flop.network](https://docs.flop.network)
 - **Explorer:** [https://testnet.flopscan.io](https://testnet.flopscan.io)
