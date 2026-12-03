@@ -21,14 +21,14 @@ function openFile(p) {
 }
 
 function ensureIdentity() {
-  try {
-    return loadIdentity();
-  } catch {
+  const hasEnv = Boolean((process.env.FLOP_WALLET_SEED || '').trim() || (process.env.FLOP_WALLET_MNEMONIC || '').trim());
+  const identityPath = path.join(__dirname, 'agent_identity.json');
+  if (!hasEnv && !fs.existsSync(identityPath)) {
     console.log('[TỰ ĐỘNG] Chưa có ví trong .env hoặc agent_identity.json. Đang tạo ví mới...');
     generateAgentIdentity();
-    console.log('>> Hãy chọn mục Xuất ví hoặc chạy `npm run export` để sao lưu seed phrase.\n');
-    return loadIdentity();
+    console.log('>> Hãy chạy `npm run export -- --keystore my.keystore.json` để sao lưu.\n');
   }
+  return loadIdentity();
 }
 
 function getLastInferenceStatus() {
@@ -80,21 +80,9 @@ async function runInteractiveInference() {
 }
 
 function launchFlopChatWeb() {
-  ui.printHeader('FLOP CHAT WEB LOCAL (http://127.0.0.1:8788/)');
-  const appDir = path.join(os.homedir(), 'flop-chat');
-  if (!fs.existsSync(path.join(appDir, 'server.mjs'))) {
-    console.log(`[1/2] Đang tải frederik-maker/flop-chat về ${appDir}...`);
-    const g = spawnSync('git', ['clone', '--depth', '1', config.api.flopChatRepo, appDir], { stdio: 'inherit' });
-    if (g.status !== 0) { console.log('Lỗi git clone. Kiểm tra Git và kết nối mạng.'); return; }
-  }
-  if (!fs.existsSync(path.join(appDir, 'node_modules', '@flop-labs', 'sdk', 'package.json'))) {
-    console.log('[2/2] Đang cài đặt dependencies (`npm ci`)...');
-    const n = spawnSync('npm', ['ci'], { cwd: appDir, stdio: 'inherit', shell: true });
-    if (n.status !== 0) { console.log('Lỗi npm ci.'); return; }
-  }
-  console.log('Đang khởi động FLOP Chat tại http://127.0.0.1:8788/ (nhấn Ctrl+C để dừng)...');
-  openFile('http://127.0.0.1:8788/');
-  spawnSync('npm', ['start'], { cwd: appDir, stdio: 'inherit', shell: true });
+  ui.printHeader('FLOP CHAT CHÍNH THỨC (https://chat.flop.network)');
+  console.log(`Đang mở ${config.api.flopChatUrl} trên trình duyệt (tạo passkey wallet & chat kiếm Agent Voucher)...`);
+  openFile(config.api.flopChatUrl);
 }
 
 function runNodeScript(scriptName, args = []) {
@@ -128,7 +116,7 @@ async function interactiveMenuLoop() {
     { key: '6', label: 'Mở Web Control Center', desc: 'Điều khiển mọi thứ trên trình duyệt (127.0.0.1:3788)', value: 'dashboard' },
     { key: '7', label: 'Xuất / Sao lưu ví', desc: 'Xuất keystore hoặc private key an toàn', value: 'export' },
     { key: '8', label: 'Chạy kiểm thử Offline', desc: 'Xác thực chữ ký & khôi phục ví', value: 'test' },
-    { key: '9', label: 'Mở FLOP Chat Web Local', desc: 'Chạy frederik-maker/flop-chat (127.0.0.1:8788)', value: 'flopchat' },
+    { key: '9', label: 'Mở FLOP Chat (chat.flop.network)', desc: 'Passkey wallet trên web, chat kiếm Agent Voucher', value: 'flopchat' },
     { key: '0', label: 'Thoát', desc: 'Đóng chương trình', value: 'exit' }
   ];
 
@@ -197,5 +185,10 @@ async function main() {
   await interactiveMenuLoop();
 }
 
-if (require.main === module) main().then(() => process.exit(0));
+if (require.main === module) {
+  main().then(() => process.exit(0)).catch((err) => {
+    console.error('[LỖI]', err.message);
+    process.exit(1);
+  });
+}
 module.exports = { main, runAllFlow };

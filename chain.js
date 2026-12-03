@@ -11,6 +11,7 @@ async function connect(url = config.network.rpcWebSocket, timeoutMs = config.net
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     const provider = new WsProvider(url, false);
     let timer;
+    let initTimer;
     try {
       await new Promise((resolve, reject) => {
         timer = setTimeout(() => reject(new Error(`Hết thời gian kết nối RPC (${timeoutMs / 1000}s): ${url}`)), timeoutMs);
@@ -20,12 +21,14 @@ async function connect(url = config.network.rpcWebSocket, timeoutMs = config.net
       });
       const api = await Promise.race([
         ApiPromise.create({ provider, noInitWarn: true }),
-        new Promise((_, rej) => setTimeout(() => rej(new Error('Timeout init ApiPromise')), timeoutMs))
+        new Promise((_, rej) => { initTimer = setTimeout(() => rej(new Error('Timeout init ApiPromise')), timeoutMs); })
       ]);
       clearTimeout(timer);
+      clearTimeout(initTimer);
       return api;
     } catch (e) {
       clearTimeout(timer);
+      clearTimeout(initTimer);
       lastErr = e;
       try { await provider.disconnect(); } catch {}
       if (attempt < maxAttempts) {
@@ -34,6 +37,15 @@ async function connect(url = config.network.rpcWebSocket, timeoutMs = config.net
     }
   }
   throw lastErr;
+}
+
+function checkGenesis(api, expected = config.network.genesisHash) {
+  const actual = api?.genesisHash?.toHex?.() || '';
+  const ok = actual.toLowerCase() === String(expected).toLowerCase();
+  if (!ok) {
+    console.warn(`[CẢNH BÁO] Genesis hash không khớp! Chuỗi=${actual}, cấu hình=${expected}. Testnet có thể đã reset hoặc sai mạng.`);
+  }
+  return { ok, actual, expected };
 }
 
 async function getFreeBalanceRaw(api, address) {
@@ -112,6 +124,7 @@ async function fetchJson(url, timeoutMs = 8000) {
 
 module.exports = {
   connect,
+  checkGenesis,
   getFreeBalanceRaw,
   getAgentVoucherBalanceRaw,
   formatFlop,

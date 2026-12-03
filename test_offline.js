@@ -10,8 +10,9 @@ const { cryptoWaitReady, ed25519Verify, decodeAddress, mnemonicValidate } = requ
 const { u8aWrapBytes } = require('@polkadot/util');
 const { generateAgentIdentity, toBase58 } = require('./generate_agent');
 const { buildExport, makeKeystore } = require('./export_wallet');
-const { buildClaim } = require('./faucet_claim');
-const { signTechnocoreSay } = require('./technocore_signer');
+const { buildClaim, decideRetry, summarizeLimits, getActiveCooldown } = require('./faucet_claim');
+const { signTechnocoreSay, validateIdentity } = require('./technocore_signer');
+const { mapGatewayErrorStatus } = require('./run_inference');
 
 (async () => {
   await cryptoWaitReady();
@@ -57,6 +58,39 @@ const { signTechnocoreSay } = require('./technocore_signer');
   // 8. ví cũ (chỉ có seedHex, không mnemonic) vẫn export được
   const legacy = { ...id }; delete legacy.mnemonic;
   assert.strictEqual(buildExport(legacy).mnemonic, null);
+
+  // 9. validateIdentity: hợp lệ thì pass, sửa ss58Address thì ném lỗi
+  assert.strictEqual(validateIdentity(id), true);
+  assert.throws(() => validateIdentity({ ...id, ss58Address: '5FakeAddress1111111111111111111111111111111111111' }), /không khớp/);
+
+  // 10. decideRetry & cooldownUntil
+  assert.strictEqual(decideRetry({ success: false, statusCode: 503 }, 1, 3, 8000).retry, true);
+  assert.strictEqual(decideRetry({ success: false, statusCode: 429, retryAfter: 30 }, 1, 3, 8000).waitMs, 30000);
+  const long429 = decideRetry({ success: false, statusCode: 429, retryAfter: 3600 }, 1, 3, 8000);
+  assert.strictEqual(long429.retry, false);
+  assert(Boolean(long429.cooldownUntil));
+
+  const coolFile = path.join(os.tmpdir(), `flop-cool-${Date.now()}.json`);
+  fs.writeFileSync(coolFile, JSON.stringify([{ cooldownUntil: new Date(Date.now() + 60000).toISOString() }]));
+  assert(Boolean(getActiveCooldown(coolFile)));
+  fs.unlinkSync(coolFile);
+
+  // 11. summarizeLimits với cấu trúc pools mới
+  const lim = summarizeLimits({
+    faucet: {
+      status: 'open', pendingGrants: 10, dailyCap: { remainingFlop: '50000000' },
+      agent: { grantFlop: 1, refillFlop: 10, minimumRefillSpendFlop: '0.5', pools: { ordinaryStarter: { limitFlop: '4900000' }, refill: { limitFlop: '50000000' } } }
+    }
+  });
+  assert.strictEqual(lim.refillFlop, 10);
+  assert.strictEqual(lim.pools.refill.limitFlop, '50000000');
+
+  // 12. mapGatewayErrorStatus
+  assert.strictEqual(mapGatewayErrorStatus(401), 'unauthorized');
+  assert.strictEqual(mapGatewayErrorStatus(402), 'insufficient_funds');
+  assert.strictEqual(mapGatewayErrorStatus(404), 'model_not_found');
+  assert.strictEqual(mapGatewayErrorStatus(429), 'rate_limited');
+  assert.strictEqual(mapGatewayErrorStatus(503), 'gateway_unavailable');
 
   console.log('TẤT CẢ KIỂM THỬ OFFLINE ĐỀU ĐẠT');
   process.exit(0);

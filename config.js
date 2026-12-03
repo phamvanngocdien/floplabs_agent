@@ -52,7 +52,9 @@ module.exports = {
   faucet: {
     base: env('FLOP_FAUCET_URL', 'https://faucet.flop.network'),
     agentClaimPath: '/v1/testnet/agent-claims',
-    limitsPath: '/limits'
+    limitsPath: '/limits',
+    minBalanceFlop: Number(env('FLOP_FAUCET_MIN_BALANCE', '1')),
+    useTechnocore: env('FLOP_USE_TECHNOCORE', '0') === '1'
   },
   technocore: {
     base: env('FLOP_TECHNOCORE_URL', 'https://technocore.chat'),
@@ -64,8 +66,9 @@ module.exports = {
     models: `${env('FLOP_GATEWAY_URL', 'https://gateway.testnet.flop.network')}/v1/models`,
     chatCompletions: `${env('FLOP_GATEWAY_URL', 'https://gateway.testnet.flop.network')}/v1/chat/completions`,
     connectOptions: `${env('FLOP_GATEWAY_URL', 'https://gateway.testnet.flop.network')}/v1/connect/options`,
+    publicApiUrl: env('FLOP_PUBLIC_API_URL', ''),
     minerIndexer: env('FLOP_MINER_INDEXER', 'https://flop.tensormesh.app'),
-    flopChatRepo: 'https://github.com/frederik-maker/flop-chat.git',
+    flopChatUrl: env('FLOP_CHAT_URL', 'https://chat.flop.network'),
     devnetModels: 'https://api.flop.network/v1/models',
     defaultModel: env('FLOP_MODEL', 'qwen/qwen3-14b')
   },

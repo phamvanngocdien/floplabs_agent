@@ -19,6 +19,7 @@ secrets/
 # Personal runtime history (contains your SS58 address & DID)
 claim_history.json
 inference_history.json
+explorer_cache.json
 
 # OS & logs
 *.log

@@ -2,7 +2,7 @@
  * FLOP Testnet - Live runner (đọc ví -> RPC -> miner indexer -> faucet -> inference)
  */
 const config = require('./config');
-const { connect, getFreeBalanceRaw, getAgentVoucherBalanceRaw, formatFlop } = require('./chain');
+const { connect, checkGenesis, getFreeBalanceRaw, getAgentVoucherBalanceRaw, formatFlop } = require('./chain');
 const { loadIdentity } = require('./technocore_signer');
 const { claimWithRetry } = require('./faucet_claim');
 const { runRealInferenceSession, fetchReadyMiners } = require('./run_inference');
@@ -19,6 +19,7 @@ async function runLiveAgent() {
   let api;
   try {
     api = await connect();
+    checkGenesis(api);
     liveBlock = (await api.rpc.chain.getHeader()).number.toNumber();
     specVersion = api.runtimeVersion.specVersion.toNumber();
     const acc = await api.query.system.account(identity.ss58Address);
@@ -37,15 +38,15 @@ async function runLiveAgent() {
   const miners = await fetchReadyMiners();
   const modelCount = miners.length;
 
-  let apiRes = { success: false, message: 'Bỏ qua (ví đã có sẵn FLOP)' };
+  let apiRes = { success: false, message: `Bỏ qua (ví >= ${config.faucet.minBalanceFlop} FLOP)` };
   let tc = { success: false };
-  if (balanceRaw === 0n) {
+  if (Number(balanceStr) < config.faucet.minBalanceFlop) {
     ui.printStep(3, total, 'Gửi yêu cầu faucet (auto-retry)...', 'in_progress');
     ({ api: apiRes, tc } = await claimWithRetry(identity));
     ui.printStep(3, total, apiRes.success ? 'Faucet: đã gửi/được cấp token' : `Faucet: ${apiRes.message}`, apiRes.success ? 'done' : 'failed');
   } else {
-    ui.printStep(3, total, `Faucet: ví đã có ${balanceStr} FLOP (rolloverRequiresSpend=true)`, 'done');
-    apiRes = { success: true, message: `Đã nhận (${balanceStr} FLOP)` };
+    ui.printStep(3, total, `Faucet: ví đã có ${balanceStr} FLOP (>= ${config.faucet.minBalanceFlop} FLOP)`, 'done');
+    apiRes = { success: true, message: `Đủ số dư (${balanceStr} FLOP)` };
   }
 
   ui.printStep(4, total, `Kiểm tra ${modelCount} miner sẵn sàng & chạy inference...`, 'in_progress');
@@ -77,5 +78,10 @@ async function runLiveAgent() {
   };
 }
 
-if (require.main === module) runLiveAgent().then(() => process.exit(0));
+if (require.main === module) {
+  runLiveAgent().then(() => process.exit(0)).catch((err) => {
+    console.error('[LỖI]', err.message);
+    process.exit(1);
+  });
+}
 module.exports = { runLiveAgent };

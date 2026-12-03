@@ -99,6 +99,12 @@ async function main() {
   }
 
   if (!ksFile && !outFile) {
+    if (!args.includes('--show')) {
+      console.log('\n[BẢO MẬT] Mặc định không in Private Key / Seed Phrase trực tiếp ra màn hình.');
+      console.log('  • Khuyên dùng: `npm run export -- --keystore my-wallet.keystore.json`');
+      console.log('  • Nếu vẫn muốn xem trực tiếp: `npm run export -- --show`');
+      return;
+    }
     console.log('\n--- THÔNG TIN KHÓA ---');
     console.log(`Loại khóa      : Ed25519 (Substrate SS58, prefix 42)`);
     console.log(`DID            : ${data.did}`);

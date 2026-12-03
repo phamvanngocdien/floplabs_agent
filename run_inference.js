@@ -13,7 +13,7 @@ const path = require('path');
 const sdk = require('@flop-labs/sdk');
 const config = require('./config');
 const {
-  connect, getFreeBalanceRaw, getAgentVoucherBalanceRaw,
+  connect, checkGenesis, getFreeBalanceRaw, getAgentVoucherBalanceRaw,
   formatFlop, flopToRaw, getKeypair, fetchJsonResponse
 } = require('./chain');
 const { loadIdentity } = require('./technocore_signer');
@@ -98,11 +98,31 @@ async function fetchReadyMiners(indexerUrl = config.api.minerIndexer) {
   return discoverMinersFromGitHub();
 }
 
-async function callTestnetGateway(apiKey, model, prompt) {
-  const res = await fetchJsonResponse(config.api.chatCompletions, {
+function mapGatewayErrorStatus(statusCode) {
+  if (statusCode === 401) return 'unauthorized';
+  if (statusCode === 402) return 'insufficient_funds';
+  if (statusCode === 404) return 'model_not_found';
+  if (statusCode === 429) return 'rate_limited';
+  if (statusCode >= 500) return 'gateway_unavailable';
+  return 'gateway_error';
+}
+
+async function fetchGatewayModels(baseUrl = config.api.testnetGateway) {
+  try {
+    const clean = String(baseUrl).replace(/\/+$/, '');
+    const res = await fetchJsonResponse(`${clean}/v1/models`, { timeoutMs: 8000 });
+    return Array.isArray(res.json?.data) ? res.json.data : [];
+  } catch {
+    return [];
+  }
+}
+
+async function callOpenAiEndpoint(url, apiKey, model, prompt) {
+  const headers = apiKey ? { Authorization: `Bearer ${apiKey}` } : {};
+  const res = await fetchJsonResponse(url, {
     method: 'POST',
     body: { model, messages: [{ role: 'user', content: prompt }], max_tokens: 64 },
-    headers: { Authorization: `Bearer ${apiKey}` },
+    headers,
     timeoutMs: 30000
   });
   return { statusCode: res.statusCode, json: res.json, raw: res.body };
@@ -112,6 +132,7 @@ async function runRealInferenceSession(options = {}) {
   const identity = loadIdentity();
   const minerUrl = options.minerUrl || process.env.FLOP_MINER_URL;
   const gatewayCred = loadGatewayKey();
+  const publicApiUrl = options.publicApiUrl || config.api.publicApiUrl;
   const rec = {
     timestamp: new Date().toISOString(),
     agent_did: identity.did,
@@ -121,18 +142,19 @@ async function runRealInferenceSession(options = {}) {
   let api;
   try {
     api = await connect();
+    checkGenesis(api);
     rec.liveBlock = (await api.rpc.chain.getHeader()).number.toNumber();
     rec.specVersion = api.runtimeVersion.specVersion.toNumber();
     const raw = await getFreeBalanceRaw(api, identity.ss58Address);
     rec.onChainBalance = Number(formatFlop(raw, 18, 6));
     console.log(`-> Block #${rec.liveBlock} (spec ${rec.specVersion}) | Số dư: ${formatFlop(raw)} FLOP`);
 
-    // Luồng 1: Testnet Gateway OpenAI API (nếu có FLOP_API_KEY)
+    // Luồng 1: Testnet Gateway OpenAI API (khi có FLOP_API_KEY)
     if (gatewayCred && !options.forceDirect) {
       const model = options.model || process.env.FLOP_MODEL || gatewayCred.model || config.api.defaultModel;
       const prompt = options.prompt || 'Explain Proof-of-Useful-Inference in one short sentence.';
       console.log(`-> Gọi Testnet Gateway (${model}) bằng ${gatewayCred.source}...`);
-      const gw = await callTestnetGateway(gatewayCred.key, model, prompt);
+      const gw = await callOpenAiEndpoint(config.api.chatCompletions, gatewayCred.key, model, prompt);
       if (gw.statusCode === 200 && gw.json?.choices?.[0]) {
         rec.status = 'gateway_completed';
         rec.model = model;
@@ -143,7 +165,29 @@ async function runRealInferenceSession(options = {}) {
       }
       rec.gatewayStatus = gw.statusCode;
       rec.gatewayError = gw.json?.error || gw.raw?.slice(0, 160);
-      console.log(`-> Gateway trả về HTTP ${gw.statusCode}: ${rec.gatewayError}`);
+      rec.status = mapGatewayErrorStatus(gw.statusCode);
+      console.log(`-> Gateway trả về HTTP ${gw.statusCode} (${rec.status}): ${rec.gatewayError}`);
+      return rec;
+    }
+
+    // Luồng 2: Public API miễn phí (unscored - không tính Voucher cho agent)
+    if (options.usePublicApi && publicApiUrl) {
+      const cleanPub = String(publicApiUrl).replace(/\/+$/, '');
+      const model = options.model || config.api.defaultModel;
+      const prompt = options.prompt || 'Explain Proof-of-Useful-Inference in one short sentence.';
+      console.log(`-> Gọi Public API (Unscored - không tính Voucher): ${cleanPub}...`);
+      const pub = await callOpenAiEndpoint(`${cleanPub}/v1/chat/completions`, null, model, prompt);
+      if (pub.statusCode === 200 && pub.json?.choices?.[0]) {
+        rec.status = 'public_api_completed';
+        rec.unscored = true;
+        rec.model = model;
+        rec.replyPreview = String(pub.json.choices[0].message?.content || '').slice(0, 120);
+        console.log(`-> Public API OK (${model}): ${rec.replyPreview}`);
+        return rec;
+      }
+      rec.status = mapGatewayErrorStatus(pub.statusCode);
+      rec.error = pub.json?.error || pub.raw?.slice(0, 160);
+      return rec;
     }
 
     if (raw === 0n) {
@@ -260,4 +304,10 @@ async function runRealInferenceSession(options = {}) {
 }
 
 if (require.main === module) runRealInferenceSession().then(() => process.exit(0));
-module.exports = { runRealInferenceSession, loadGatewayKey, fetchReadyMiners };
+module.exports = {
+  runRealInferenceSession,
+  loadGatewayKey,
+  fetchReadyMiners,
+  fetchGatewayModels,
+  mapGatewayErrorStatus
+};

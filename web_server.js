@@ -9,7 +9,7 @@ const { exec, spawnSync } = require('child_process');
 const config = require('./config');
 const {
   connect, getFreeBalanceRaw, getAgentVoucherBalanceRaw,
-  formatFlop, fetchJson
+  formatFlop, fetchJson, getKeypair
 } = require('./chain');
 const { loadIdentity } = require('./technocore_signer');
 const { generateAgentIdentity } = require('./generate_agent');
@@ -19,8 +19,29 @@ const { runRealInferenceSession, fetchReadyMiners, loadGatewayKey } = require('.
 const HOST = config.web.host;
 const PORT = config.web.port;
 
+const EXPLORER_CACHE_FILE = path.join(__dirname, 'explorer_cache.json');
 let sharedApi = null;
 let sharedApiPromise = null;
+let cachedExplorerChannels = null;
+let cachedExplorerVouchers = null;
+
+try {
+  if (fs.existsSync(EXPLORER_CACHE_FILE)) {
+    const c = JSON.parse(fs.readFileSync(EXPLORER_CACHE_FILE, 'utf8'));
+    if (Array.isArray(c.channels)) cachedExplorerChannels = c.channels;
+    if (c.vouchers && Array.isArray(c.vouchers.streams)) cachedExplorerVouchers = c.vouchers;
+  }
+} catch {}
+
+function saveExplorerCache() {
+  try {
+    fs.writeFileSync(EXPLORER_CACHE_FILE, JSON.stringify({
+      updatedAt: new Date().toISOString(),
+      channels: cachedExplorerChannels,
+      vouchers: cachedExplorerVouchers
+    }, null, 2), 'utf8');
+  } catch {}
+}
 
 async function getSharedApi() {
   if (sharedApi && sharedApi.isConnected) return sharedApi;
@@ -55,12 +76,10 @@ let activeJob = {
 };
 
 function ensureIdentity() {
-  try {
-    return loadIdentity();
-  } catch {
-    generateAgentIdentity({ quiet: true });
-    return loadIdentity();
-  }
+  const hasEnv = Boolean((process.env.FLOP_WALLET_SEED || '').trim() || (process.env.FLOP_WALLET_MNEMONIC || '').trim());
+  const p = path.join(__dirname, 'agent_identity.json');
+  if (!hasEnv && !fs.existsSync(p)) generateAgentIdentity({ quiet: true });
+  return loadIdentity();
 }
 
 function readJsonArray(filename) {
@@ -192,21 +211,23 @@ function mergeInferences(explorerChannels, localHistory) {
     return merged;
   }
 
-  return [...localHistory].reverse().map((x) => ({
-    timestamp: x.timestamp,
-    channelId: x.channelId || null,
-    miner: x.miner || '',
-    model: x.model || '-',
-    escrowFlop: x.escrowFlop || 0,
-    minerPaidFlop: x.status === 'settled' ? (x.minerPaidFlop ?? x.escrowFlop ?? 0) : 0,
-    gn: x.gn || null,
-    status: x.status || 'unknown',
-    paymentStatus: x.status === 'settled' ? 'PAID' : '-',
-    evidenceLabel: x.status === 'settled' ? 'Witness only, not verified' : '-',
-    finalized: x.status === 'settled',
-    settleTx: x.settleTx || null,
-    replyPreview: x.replyPreview || x.error || ''
-  }));
+  return [...localHistory].reverse()
+    .filter((x) => x.status === 'settled' || x.status === 'open' || x.channelId)
+    .map((x) => ({
+      timestamp: x.timestamp,
+      channelId: x.channelId || null,
+      miner: x.miner || '',
+      model: x.model || '-',
+      escrowFlop: x.escrowFlop || 0,
+      minerPaidFlop: x.status === 'settled' ? Number(((x.minerPaidFlop ?? x.escrowFlop ?? 0) * (x.minerPaidFlop ? 1 : 0.85)).toFixed(4)) : 0,
+      gn: x.gn || null,
+      status: x.status || 'unknown',
+      paymentStatus: x.status === 'settled' ? 'PAID' : 'LOCKED',
+      evidenceLabel: x.status === 'settled' ? 'Witness only, not verified' : 'Chưa có proof',
+      finalized: x.status === 'settled',
+      settleTx: x.settleTx || null,
+      replyPreview: x.replyPreview || x.error || ''
+    }));
 }
 
 async function getFullState() {
@@ -256,22 +277,28 @@ async function getFullState() {
     fetchJson(config.api.models, 8000),
     fetchJson(`${config.api.testnetGateway}/v1`, 6000),
     getFaucetLimits(),
-    fetchJson(`${explorerBase}/api/compute-channels?agent=${identity.ss58Address}&limit=200`, 10000),
-    fetchJson(`${explorerBase}/api/accounts/${identity.ss58Address}/vouchers`, 10000)
+    fetchJson(`${explorerBase}/api/compute-channels?agent=${identity.ss58Address}&limit=200`, 15000),
+    fetchJson(`${explorerBase}/api/accounts/${identity.ss58Address}/vouchers`, 15000)
   ]);
 
   const localInferences = readJsonArray('inference_history.json');
   const localClaims = readJsonArray('claim_history.json');
 
-  const explorerChannels = Array.isArray(expChannelsRes?.data) ? expChannelsRes.data : null;
+  let cacheUpdated = false;
+  if (Array.isArray(expChannelsRes?.data)) { cachedExplorerChannels = expChannelsRes.data; cacheUpdated = true; }
+  if (Array.isArray(expVouchersRes?.streams)) { cachedExplorerVouchers = expVouchersRes; cacheUpdated = true; }
+  if (cacheUpdated) saveExplorerCache();
+
+  const explorerChannels = cachedExplorerChannels;
+  const effectiveVouchers = cachedExplorerVouchers;
   const mergedInferences = mergeInferences(explorerChannels, localInferences);
 
   const settledList = mergedInferences.filter((x) => x.status === 'settled');
   const openList = mergedInferences.filter((x) => x.status === 'open');
   const inferenceSpentFlop = settledList.reduce((sum, x) => sum + Number(x.minerPaidFlop || 0), 0);
 
-  const agentStream = Array.isArray(expVouchersRes?.streams)
-    ? expVouchersRes.streams.find((s) => s.source === 'Agent') || expVouchersRes.streams[0]
+  const agentStream = Array.isArray(effectiveVouchers?.streams)
+    ? effectiveVouchers.streams.find((s) => s.source === 'Agent') || effectiveVouchers.streams[0]
     : null;
 
   const voucherSummary = {
@@ -289,7 +316,7 @@ async function getFullState() {
     witnessOnlyCount: settledList.filter((x) => x.evidenceLabel === 'Witness only, not verified').length
   };
 
-  const faucetData = limitsRes?.data?.faucet || null;
+  const faucetSum = limitsRes?.summary || null;
   return {
     updatedAt: new Date().toISOString(),
     identity: {
@@ -300,13 +327,16 @@ async function getFullState() {
     },
     chain: chainState,
     voucherSummary,
-    faucet: faucetData ? {
-      status: faucetData.status,
-      pendingGrants: faucetData.pendingGrants,
-      grantFlop: faucetData.agent?.grantFlop ?? null,
-      remainingDailyFlop: faucetData.dailyCap?.remainingFlop ?? null,
-      rolloverRequiresSpend: faucetData.agent?.rolloverRequiresSpend ?? true,
-      rewardGuidance: faucetData.agent?.rewardGuidance || ''
+    faucet: faucetSum ? {
+      status: faucetSum.status,
+      pendingGrants: faucetSum.pendingGrants,
+      grantFlop: faucetSum.grantFlop,
+      refillFlop: faucetSum.refillFlop,
+      minimumRefillSpendFlop: faucetSum.minimumRefillSpendFlop,
+      remainingDailyFlop: faucetSum.dailyRemainingFlop,
+      rolloverRequiresSpend: faucetSum.rolloverRequiresSpend,
+      rewardGuidance: faucetSum.rewardGuidance,
+      pools: faucetSum.pools
     } : null,
     miners: {
       readyCount: miners.length,
@@ -378,6 +408,9 @@ function openBrowser(url) {
 function createWebServer() {
   return http.createServer(async (req, res) => {
     if (!isLoopbackRequest(req)) return sendJson(res, 403, { error: 'Forbidden host/origin' });
+    if (req.method === 'POST' && req.headers['x-flop-local'] !== '1') {
+      return sendJson(res, 403, { error: 'Missing X-Flop-Local header' });
+    }
     const u = new URL(req.url, `http://${HOST}:${PORT}`);
 
     if (req.method === 'GET' && (u.pathname === '/' || u.pathname === '/dashboard.html')) {
@@ -406,6 +439,68 @@ function createWebServer() {
       return sendJson(res, 200, { ok: true, stopRequested: activeJob.stopRequested });
     }
 
+    if (req.method === 'POST' && u.pathname === '/api/action/recover') {
+      let body = {};
+      try { body = await readBody(req); } catch {}
+      const id = ensureIdentity();
+      return sendJson(res, 200, startJob('Thu hồi FLOP từ Channel kẹt', async () => {
+        const api = await getSharedApi();
+        const pair = await getKeypair(id);
+        const curBlock = (await api.rpc.chain.getHeader()).number.toNumber();
+        let targets = body.channelId ? [String(body.channelId)] : [];
+        if (!targets.length) {
+          const exp = await fetchJson(`${config.network.chainExplorer}/api/compute-channels?agent=${id.ss58Address}&limit=200`, 12000);
+          const list = Array.isArray(exp?.data) ? exp.data : (cachedExplorerChannels || []);
+          targets = list.filter((c) => c.status === 'open').map((c) => c.channelId);
+        }
+        if (!targets.length) {
+          console.log('Không có channel nào đang ở trạng thái open/LOCKED.');
+          return { recovered: 0 };
+        }
+        let recovered = 0;
+        for (const chId of targets) {
+          const onChain = await api.query.computeChannel.channels(chId);
+          if (onChain.isNone) { console.log(`Channel ${chId.slice(0, 14)}... không còn tồn tại trên chuỗi.`); continue; }
+          const ch = onChain.unwrap();
+          const stateStr = ch.state?.toString?.() || '';
+          const openedAt = Number(ch.openedAt?.toString?.() || 0);
+          const maxDur = Number(ch.sla?.maxDuration?.toString?.() || 1200);
+          const escrowStr = formatFlop(BigInt(ch.escrow.toString()), 18, 4);
+          if (stateStr !== 'Open') { console.log(`Channel ${chId.slice(0, 14)}... trạng thái ${stateStr}, bỏ qua.`); continue; }
+          if (curBlock <= openedAt + maxDur) {
+            console.log(`Channel ${chId.slice(0, 14)}... chưa hết hạn (còn ${openedAt + maxDur - curBlock} blocks).`);
+            continue;
+          }
+          console.log(`Đang thu hồi ${escrowStr} FLOP từ channel ${chId.slice(0, 14)}...`);
+          const submit = (method) => new Promise((resolve, reject) => {
+            api.tx.computeChannel[method](chId).signAndSend(pair, ({ status, dispatchError }) => {
+              if (dispatchError) {
+                const msg = dispatchError.isModule
+                  ? api.registry.findMetaError(dispatchError.asModule).name
+                  : dispatchError.toString();
+                reject(new Error(msg));
+              } else if (status.isInBlock || status.isFinalized) {
+                resolve(status.isInBlock ? status.asInBlock.toHex() : status.asFinalized.toHex());
+              }
+            }).catch(reject);
+          });
+          try {
+            const bh = await submit('timeout');
+            console.log(`✔ Thu hồi thành công ${escrowStr} FLOP qua timeout() tại block ${bh}`);
+            recovered++;
+          } catch (e1) {
+            console.log(`timeout() báo: ${e1.message}, thử expireForceOpen()...`);
+            const bh2 = await submit('expireForceOpen');
+            console.log(`✔ Thu hồi thành công ${escrowStr} FLOP qua expireForceOpen() tại block ${bh2}`);
+            recovered++;
+          }
+        }
+        // Xóa cache cũ để lần làm mới tiếp theo lấy trạng thái mới từ FlopScan
+        cachedExplorerChannels = null;
+        return { recovered };
+      }));
+    }
+
     if (req.method === 'POST' && u.pathname === '/api/action/faucet') {
       const id = ensureIdentity();
       return sendJson(res, 200, startJob('Claim Faucet Testnet', () => claimWithRetry(id)));
@@ -415,7 +510,7 @@ function createWebServer() {
       let body;
       try { body = await readBody(req); } catch (e) { return sendJson(res, 400, { error: e.message }); }
       if (body.apiKey && typeof body.apiKey === 'string') process.env.FLOP_API_KEY = body.apiKey.trim();
-      const count = Math.min(20, Math.max(1, Math.floor(Number(body.count) || 1)));
+      const count = Math.min(5, Math.max(1, Math.floor(Number(body.count) || 1)));
       const autoRandom = Boolean(body.autoRandom);
       const firstMinerObj = body.miner && body.endpoint && body.model
         ? { miner: body.miner, endpoint: body.endpoint, model: body.model, minEscrowFlop: body.minEscrowFlop || '0.9' }
@@ -460,8 +555,9 @@ function createWebServer() {
             forceDirect: Boolean(body.forceDirect)
           });
           results.push(res);
-          if (res.status === 'insufficient_balance_for_escrow' || res.status === 'awaiting_faucet_grant') {
-            console.log('Số dư không đủ cho phiên tiếp theo, dừng batch.');
+          const stopStatuses = new Set(['insufficient_balance_for_escrow', 'awaiting_faucet_grant', 'unauthorized', 'insufficient_funds', 'model_not_found']);
+          if (stopStatuses.has(res.status)) {
+            console.log(`Dừng batch sớm do trạng thái: ${res.status}.`);
             break;
           }
         }
@@ -475,7 +571,9 @@ function createWebServer() {
         const api = await getSharedApi();
         const raw = await getFreeBalanceRaw(api, id.ss58Address);
         let faucet = null;
-        if (raw === 0n) faucet = await claimWithRetry(id);
+        if (Number(formatFlop(raw, 18, 4)) < config.faucet.minBalanceFlop) {
+          faucet = await claimWithRetry(id);
+        }
         const inference = await runRealInferenceSession();
         return { faucet, inference };
       }));

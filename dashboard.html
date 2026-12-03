@@ -64,6 +64,8 @@
     .tag.open { background: #1e3a8a; border-color: #1d4ed8; color: #93c5fd; }
     .tag.err { background: #450a0a; border-color: #7f1d1d; color: #fca5a5; }
     .pager { display: flex; justify-content: space-between; align-items: center; margin-top: 12px; font-size: 12px; color: var(--muted); }
+    .cell-box { display: block; width: 66.67%; color: inherit; text-decoration: none; padding: 6px 8px; margin: -6px -8px; border-radius: 6px; border: 1px solid transparent; transition: 0.15s; overflow: hidden; }
+    .cell-box:hover { background: #162033; border-color: var(--cyan); }
     .table-wrap { overflow-x: auto; }
     table.hist { width: 100%; border-collapse: collapse; font-size: 12px; }
     table.hist th { text-align: left; color: var(--muted); font-weight: 600; padding: 8px; border-bottom: 1px solid var(--border); }
@@ -85,7 +87,8 @@
       <div class="badges">
         <span id="badge-chain" class="pill">RPC: Đang kết nối...</span>
         <span id="badge-voucher" class="pill">Voucher Campaign</span>
-        <button class="btn" onclick="loadState()">↻ Làm mới</button>
+        <a class="btn" href="https://chat.flop.network" target="_blank">💬 FLOP Chat ↗</a>
+        <button class="btn" id="btn-refresh" onclick="loadState()">↻ Làm mới</button>
         <button class="btn success" id="btn-run-all" onclick="triggerAction('/api/action/run-all')">▶ Chạy Toàn Bộ</button>
       </div>
     </header>
@@ -147,8 +150,6 @@
               <option value="2">2 phiên liên tiếp</option>
               <option value="3">3 phiên liên tiếp</option>
               <option value="5">5 phiên liên tiếp</option>
-              <option value="8">8 phiên liên tiếp</option>
-              <option value="10">10 phiên liên tiếp</option>
             </select>
           </div>
         </div>
@@ -179,6 +180,7 @@
           <button class="btn primary" id="btn-inf" onclick="runInference()">⚡ Chạy Inference &amp; Settle On-Chain</button>
           <button class="btn" id="btn-stop" onclick="stopJob()" style="display:none;border-color:var(--red);color:#fca5a5;">⏹ Dừng sau phiên này</button>
           <button class="btn" id="btn-faucet" onclick="triggerAction('/api/action/faucet')">💧 Claim Faucet (Auto-Retry)</button>
+          <button class="btn" id="btn-recover" onclick="triggerAction('/api/action/recover')" title="Thu hồi FLOP từ các channel open/LOCKED đã quá hạn">♻ Thu hồi FLOP kẹt</button>
           <button class="btn" id="btn-cred" onclick="triggerAction('/api/action/credential')">🔑 Kiểm tra Credential</button>
           <button class="btn" id="btn-test" onclick="triggerAction('/api/action/test-offline')">🧪 Test Offline</button>
         </div>
@@ -354,7 +356,7 @@
     }
 
     function setBusy(busy, label) {
-      ['btn-run-all', 'btn-inf', 'btn-faucet', 'btn-cred', 'btn-test'].forEach((id) => {
+      ['btn-run-all', 'btn-inf', 'btn-faucet', 'btn-recover', 'btn-cred', 'btn-test'].forEach((id) => {
         const el = document.getElementById(id);
         if (el) el.disabled = busy;
       });
@@ -372,13 +374,19 @@
 
     async function loadState() {
       if (location.protocol === 'file:') return;
+      const btn = document.getElementById('btn-refresh');
+      if (btn) { btn.disabled = true; btn.innerText = '↻ Đang tải...'; }
       try {
-        const res = await fetch('/api/state', { cache: 'no-store' });
+        const res = await fetch('/api/state?t=' + Date.now(), { cache: 'no-store' });
+        if (!res.ok) throw new Error('HTTP ' + res.status);
         const s = await res.json();
         currentState = s;
         renderState(s);
       } catch (e) {
         document.getElementById('badge-chain').innerText = 'Lỗi tải dữ liệu';
+        document.getElementById('last-updated').innerText = 'Làm mới thất bại: ' + e.message;
+      } finally {
+        if (btn) { btn.disabled = false; btn.innerText = '↻ Làm mới'; }
       }
     }
 
@@ -408,7 +416,7 @@
       const fc = s.faucet;
       document.getElementById('kpi-faucet').innerText = fc ? fc.status.toUpperCase() : 'N/A';
       document.getElementById('kpi-faucet-sub').innerText = fc
-        ? `Pending: ${fc.pendingGrants ?? '?'} · Định mức: ${fc.grantFlop ?? '?'} FLOP/24h`
+        ? `Pending: ${fc.pendingGrants ?? '?'} · Starter: ${fc.grantFlop ?? 1} · Refill: ${fc.refillFlop ?? 10} FLOP`
         : 'Không tải được dữ liệu faucet';
 
       document.getElementById('kpi-miners').innerText = `${s.miners?.readyCount ?? 0} Miners`;
@@ -458,18 +466,24 @@
       document.getElementById('tbody-inf').innerHTML = infSlice.length ? infSlice.map((x) => {
         const stClass = x.status === 'settled' ? 'ok' : (x.status === 'open' ? 'open' : 'err');
         const payClass = x.paymentStatus === 'PAID' ? 'ok' : 'open';
+        const chUrl = x.channelId ? `https://testnet.flopscan.io/channels/${encodeURIComponent(x.channelId)}` : '';
         return `<tr>
           <td>${esc(new Date(x.timestamp).toLocaleString('vi-VN'))}</td>
-          <td>
+          <td>${chUrl ? `<a class="cell-box" href="${esc(chUrl)}" target="_blank" title="Mở chi tiết channel trên FlopScan">
             <strong>${esc(x.model || '-')}</strong><br>
-            <span class="mono" style="font-size:11px;">${esc((x.channelId || '').slice(0, 14))}...</span><br>
+            <span class="mono" style="font-size:11px;">${esc(x.channelId.slice(0, 14))}...</span><br>
             <span class="kpi-sub">${esc((x.miner || '').slice(0, 14))}</span>
+          </a>` : `
+            <strong>${esc(x.model || '-')}</strong><br>
+            <span class="mono" style="font-size:11px;">-</span><br>
+            <span class="kpi-sub">${esc((x.miner || '').slice(0, 14))}</span>`}
           </td>
           <td>
             <span class="tag ${stClass}">${esc(x.status)}</span>
             <span class="tag ${payClass}">${esc(x.paymentStatus)}</span><br>
             <span class="tag">${esc(x.evidenceLabel || '-')}</span>
             ${x.finalized ? '<span class="tag">Finalized</span>' : ''}
+            ${x.status === 'open' && x.channelId ? `<br><button class="chip" style="margin-top:4px;border-color:var(--yellow);color:#fbbf24;" onclick="triggerAction('/api/action/recover',{channelId:'${esc(x.channelId)}'})">♻ Thu hồi FLOP</button>` : ''}
           </td>
           <td>
             <strong>${x.minerPaidFlop ? x.minerPaidFlop.toFixed(4) + ' FLOP' : '—'}</strong><br>
@@ -511,7 +525,7 @@
     }
 
     async function stopJob() {
-      await fetch('/api/action/stop', { method: 'POST' });
+      await fetch('/api/action/stop', { method: 'POST', headers: { 'X-Flop-Local': '1' } });
     }
 
     async function pollJob() {
@@ -532,7 +546,7 @@
     async function triggerAction(endpoint, payload = {}) {
       const r = await fetch(endpoint, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', 'X-Flop-Local': '1' },
         body: JSON.stringify(payload)
       });
       const res = await r.json();
