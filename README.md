@@ -2,7 +2,12 @@
 
 Bộ công cụ tự động hóa tham gia **FLOP Network Testnet**
 
-## Khởi chạy nhanh
+## Khởi chạy trên web
+```bash
+npm run web
+```
+
+## Khởi chạy trên Terminal
 
 ```bash
 npm start
@@ -17,11 +22,6 @@ Mở **Menu tương tác** (`↑`/`↓` + `Enter` hoặc bấm số `1`–`9`):
 7. **Xuất / Sao lưu ví** (`npm run export`)
 8. **Kiểm thử Offline** (`npm test`)
 9. **Mở FLOP Chat Web Local** (`http://127.0.0.1:8788/`)
-
-## Khởi chạy web
-```bash
-npm run web
-```
 
 ## Liên kết chính thức
 - **Docs:** [https://docs.flop.network](https://docs.flop.network)
