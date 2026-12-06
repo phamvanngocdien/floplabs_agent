@@ -2,7 +2,13 @@
 
 Bộ công cụ tự động hóa tham gia **FLOP Network Testnet**
 
-## Khởi chạy nhanh
+## Khởi chạy trên Web
+
+```bash
+npm run web
+```
+
+## Khởi chạy trên Terminal
 
 ```bash
 npm start
