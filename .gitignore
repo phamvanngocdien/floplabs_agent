@@ -20,6 +20,7 @@ secrets/
 claim_history.json
 inference_history.json
 explorer_cache.json
+faucet_state.json
 
 # OS & logs
 *.log

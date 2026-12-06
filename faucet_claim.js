@@ -1,16 +1,52 @@
 /**
  * Faucet FLOP Testnet: POST /v1/testnet/agent-claims.
- * Hỗ trợ summarizeLimits (cấu trúc pools mới), decideRetry, cooldownUntil và tùy chọn FLOP_USE_TECHNOCORE=1.
+ * Tối ưu theo kriptolia/flop-agent (0.1.14):
+ * - Nhịp retry 60s (tránh dính 429 edge khi retry 8-15s)
+ * - Lưu pendingNonce (faucet_state.json) để lặp lại đúng nonce khi unknown/503/daily_cap/429
+ * - Nanosecond nonce + tự nâng khi 409 (nonce_reused)
+ * - Phân biệt CAP_REASONS & 403 (dứt khoát không retry), patient mode cho phép chờ 429 <= 15 phút
  */
 const fs = require('fs');
 const path = require('path');
 const { ed25519PairFromSeed, ed25519Sign } = require('@polkadot/util-crypto');
 const { u8aWrapBytes, u8aToHex } = require('@polkadot/util');
 const config = require('./config');
-const { fetchJsonResponse } = require('./chain');
+const { fetchJsonResponse, connect, getFreeBalanceRaw, formatFlop } = require('./chain');
 const { loadIdentity, signTechnocoreSay, getSeedBuffer } = require('./technocore_signer');
 
 const HISTORY_FILE = path.join(__dirname, 'claim_history.json');
+const STATE_FILE = path.join(__dirname, 'faucet_state.json');
+const MAX_HISTORY_ENTRIES = 100;
+const CAP_REASONS = new Set(['agent_daily_cap', 'daily_cap', 'agent_spend_missing']);
+const CLAIM_SPACING_MS = 60000;
+const FAUCET_ATTEMPTS = 4;
+
+function nextClaimNonce(nowMs = Date.now(), floor = 0n) {
+  const ns = BigInt(Math.floor(nowMs)) * 1000000n;
+  const f = BigInt(floor || 0);
+  return (ns > f ? ns : f + 1n).toString();
+}
+
+function nonceFloorFrom(text) {
+  const m = /greater than (\d{1,22})\b/i.exec(String(text ?? ''));
+  return m ? BigInt(m[1]) : null;
+}
+
+function readPendingNonce(statePath = STATE_FILE) {
+  try {
+    const s = JSON.parse(fs.readFileSync(statePath, 'utf8'));
+    return s?.pendingNonce ? String(s.pendingNonce) : null;
+  } catch {
+    return null;
+  }
+}
+
+function writePendingNonce(nonce, statePath = STATE_FILE) {
+  try {
+    if (nonce) fs.writeFileSync(statePath, JSON.stringify({ pendingNonce: String(nonce), updatedAt: new Date().toISOString() }), 'utf8');
+    else if (fs.existsSync(statePath)) fs.unlinkSync(statePath);
+  } catch {}
+}
 
 function summarizeLimits(raw) {
   const f = raw?.faucet || raw || {};
@@ -42,50 +78,83 @@ async function getFaucetLimits() {
   }
 }
 
-function buildClaim(identity, { wrap = false } = {}) {
-  const nonce = String(Date.now());
+function buildClaim(identity, { wrap = false, nonce = nextClaimNonce() } = {}) {
+  const nonceStr = String(nonce);
   const genesis = identity.genesisHash || config.network.genesisHash;
-  const message = `flop-faucet-agent/v1|${genesis}|${identity.ss58Address}|${nonce}`;
+  const message = `flop-faucet-agent/v1|${genesis}|${identity.ss58Address}|${nonceStr}`;
   const pair = ed25519PairFromSeed(getSeedBuffer(identity));
   const bytes = wrap ? u8aWrapBytes(message) : message;
   const signature = u8aToHex(ed25519Sign(bytes, pair));
-  return { message, body: { address: identity.ss58Address, nonce, signature } };
+  return { message, body: { address: identity.ss58Address, nonce: nonceStr, signature } };
 }
 
 function explain(statusCode, json, body) {
-  const code = json?.error || json?.code || '';
+  const code = json?.error || json?.reason || json?.code || '';
   if (statusCode === 200 || statusCode === 201) return 'Faucet đã nhận yêu cầu / đã chuyển token.';
+  if (code === 'agent_spend_missing') return 'Ví chưa chi tiêu FLOP lượt trước (rolloverRequiresSpend) — hãy chạy Inference trước khi claim tiếp.';
+  if (code === 'agent_daily_cap') return 'Ví đã đạt hạn mức 24h (agent_daily_cap).';
+  if (code === 'daily_cap') return 'Pool Faucet trong ngày đã đạt giới hạn (daily_cap).';
+  if (code === 'faucet_busy') return 'Faucet đang bận / hàng đợi đầy (faucet_busy).';
+  if (statusCode === 403) return 'Bị chặn bởi Cloudflare / edge (HTTP 403). Thử lại sau hoặc đổi mạng.';
+  if (statusCode === 409) return 'Nonce đã được dùng (409 nonce_reused).';
   if (statusCode === 429) return 'Bị giới hạn (ip_cooldown hoặc đã nhận trong 24h). Thử lại sau, KHÔNG chạy từ VPS/IP dùng chung.';
-  if (statusCode === 503) return 'Faucet đang low_balance/không sẵn sàng - chờ đội FLOP nạp lại rồi thử lại.';
+  if (statusCode === 503) return 'Faucet đang low_balance/bận - thử lại sau.';
   if (statusCode === 401) return `Chữ ký bị từ chối (${code || 'claim_signature_invalid'}).`;
   if (statusCode === 404) return 'Route không tồn tại (faucet đổi API?). Kiểm tra docs.flop.network.';
-  return `HTTP ${statusCode}: ${String(body).slice(0, 200)}`;
+  const cleanBody = /<!doctype html|<html/i.test(String(body)) ? '(Cloudflare HTML)' : String(body).slice(0, 180);
+  return `HTTP ${statusCode}: ${cleanBody}`;
 }
 
-function decideRetry(apiRes, attempt = 1, maxAttempts = 3, defaultDelayMs = 8000) {
-  if (apiRes.success) return { retry: false, waitMs: 0, cooldownUntil: null };
+function decideRetry(apiRes, attempt = 1, maxAttempts = FAUCET_ATTEMPTS, defaultDelayMs = CLAIM_SPACING_MS, { patient = false } = {}) {
+  if (apiRes.success) return { retry: false, waitMs: 0, cooldownUntil: null, keepNonce: false };
   const code = apiRes.statusCode;
-  if (code === 503 || !code) {
-    return { retry: attempt < maxAttempts, waitMs: defaultDelayMs, cooldownUntil: null, reason: 'service_or_network' };
+  const reasonCode = String(apiRes.reasonCode || '');
+
+  // Các lỗi dứt khoát không retry dù mã là 429
+  if (CAP_REASONS.has(reasonCode) || code === 403 || code === 401 || code === 404) {
+    const until = apiRes.nextEligibleAt || apiRes.nextFreeAt || (apiRes.retryAfter > 60 ? new Date(Date.now() + apiRes.retryAfter * 1000).toISOString() : null);
+    return {
+      retry: false,
+      waitMs: 0,
+      cooldownUntil: until,
+      keepNonce: reasonCode === 'daily_cap', // daily_cap giữ nguyên nonce để thử lại sau
+      reason: reasonCode || `http_${code}`
+    };
   }
+
+  if (code === 503 || !code || reasonCode === 'faucet_busy' || reasonCode === 'signing_held') {
+    const isBusy = reasonCode === 'faucet_busy' || reasonCode === 'signing_held';
+    return {
+      retry: attempt < maxAttempts && reasonCode !== 'signing_held',
+      waitMs: defaultDelayMs,
+      cooldownUntil: null,
+      bumpNonce: isBusy,
+      keepNonce: !isBusy,
+      reason: reasonCode || 'service_or_network'
+    };
+  }
+
   if (code === 429) {
     const ra = Number(apiRes.retryAfter || 0);
-    if (ra > 60) {
+    const maxPause = patient ? 900 : 60;
+    if (ra > maxPause) {
       return {
         retry: false,
         waitMs: 0,
         cooldownUntil: new Date(Date.now() + ra * 1000).toISOString(),
+        keepNonce: true,
         reason: 'long_cooldown'
       };
     }
     return {
       retry: attempt < maxAttempts,
-      waitMs: ra > 0 ? ra * 1000 : defaultDelayMs,
+      waitMs: Math.max(patient ? 300000 : defaultDelayMs, ra > 0 ? ra * 1000 : defaultDelayMs),
       cooldownUntil: null,
-      reason: 'short_rate_limit'
+      keepNonce: true,
+      reason: 'rate_limit_pause'
     };
   }
-  return { retry: false, waitMs: 0, cooldownUntil: null };
+  return { retry: false, waitMs: 0, cooldownUntil: null, keepNonce: false };
 }
 
 function getActiveCooldown(historyPath = HISTORY_FILE) {
@@ -104,27 +173,41 @@ function getActiveCooldown(historyPath = HISTORY_FILE) {
   return null;
 }
 
-async function claimViaDirectAgentApi(identity) {
+async function claimViaDirectAgentApi(identity, { nonce = readPendingNonce() || nextClaimNonce() } = {}) {
   console.log(`\n[FAUCET] POST ${config.faucet.base}${config.faucet.agentClaimPath}`);
+  writePendingNonce(nonce);
   try {
-    let { body } = buildClaim(identity);
-    let res = await fetchJsonResponse(config.faucet.base + config.faucet.agentClaimPath, { method: 'POST', body });
+    let { body } = buildClaim(identity, { nonce });
+    let res = await fetchJsonResponse(config.faucet.base + config.faucet.agentClaimPath, { method: 'POST', body, timeoutMs: 30000 });
     if (res.statusCode === 401) {
-      ({ body } = buildClaim(identity, { wrap: true }));
-      res = await fetchJsonResponse(config.faucet.base + config.faucet.agentClaimPath, { method: 'POST', body });
+      ({ body } = buildClaim(identity, { wrap: true, nonce: body.nonce }));
+      res = await fetchJsonResponse(config.faucet.base + config.faucet.agentClaimPath, { method: 'POST', body, timeoutMs: 30000 });
     }
-    const msg = explain(res.statusCode, res.json, res.body);
+    if (res.statusCode === 409) {
+      const raised = nextClaimNonce(Date.now(), nonceFloorFrom(res.body) ?? BigInt(body.nonce));
+      console.log('-> Nonce cũ bị từ chối (409), tự nâng nonce và gửi lại...');
+      writePendingNonce(raised);
+      ({ body } = buildClaim(identity, { nonce: raised }));
+      res = await fetchJsonResponse(config.faucet.base + config.faucet.agentClaimPath, { method: 'POST', body, timeoutMs: 30000 });
+    }
+    const j = res.json || {};
+    const reasonCode = j.reason || j.error || j.code || '';
+    const msg = explain(res.statusCode, j, res.body);
     console.log(`-> ${msg}${res.retryAfter ? ` (Retry-After: ${res.retryAfter}s)` : ''}`);
     return {
       success: res.statusCode === 200 || res.statusCode === 201,
       statusCode: res.statusCode,
+      reasonCode,
+      nonce: body.nonce,
       retryAfter: res.retryAfter || null,
+      nextEligibleAt: j.nextEligibleAt || null,
+      nextFreeAt: j.nextFreeAt || null,
       message: msg,
       body: res.body
     };
   } catch (err) {
     console.log(`-> Lỗi gọi faucet: ${err.message}`);
-    return { success: false, message: err.message };
+    return { success: false, nonce, message: err.message };
   }
 }
 
@@ -142,14 +225,50 @@ async function claimViaTechnocoreFaucetRoom(identity) {
   }
 }
 
-function appendHistory(entry, historyPath = HISTORY_FILE) {
-  let history = [];
-  try { history = JSON.parse(fs.readFileSync(historyPath, 'utf8')); } catch {}
-  history.push({ timestamp: new Date().toISOString(), ...entry });
-  fs.writeFileSync(historyPath, JSON.stringify(history, null, 2), 'utf8');
+function isSameFailureStreak(prev, next) {
+  if (!prev || !next) return false;
+  const prevOk = prev.agentApi === 'paid_or_accepted' || prev.agentApi === 'success';
+  const nextOk = next.agentApi === 'paid_or_accepted' || next.agentApi === 'success';
+  if (prevOk || nextOk) return false;
+  return (
+    prev.ss58 === next.ss58 &&
+    prev.agentApi === next.agentApi &&
+    (prev.reasonCode || '') === (next.reasonCode || '') &&
+    (prev.reason || '') === (next.reason || '')
+  );
 }
 
-async function claimAll(identity = loadIdentity(), { force = false, useTechnocore = config.faucet.useTechnocore } = {}) {
+function compactHistory(history, maxEntries = MAX_HISTORY_ENTRIES) {
+  if (!Array.isArray(history)) return [];
+  const out = [];
+  for (const raw of history) {
+    if (!raw || typeof raw !== 'object') continue;
+    const item = { ...raw };
+    const last = out[out.length - 1];
+    if (isSameFailureStreak(last, item)) {
+      last.firstTimestamp = last.firstTimestamp || last.timestamp;
+      last.timestamp = item.timestamp || last.timestamp;
+      last.repeatCount = (last.repeatCount || 1) + (item.repeatCount || 1);
+      if (item.cooldownUntil) last.cooldownUntil = item.cooldownUntil;
+      if (item.retryAfter != null) last.retryAfter = item.retryAfter;
+    } else {
+      out.push(item);
+    }
+  }
+  return out.length > maxEntries ? out.slice(-maxEntries) : out;
+}
+
+function appendHistory(entry, historyPath = HISTORY_FILE, maxEntries = MAX_HISTORY_ENTRIES) {
+  let history = [];
+  try { history = JSON.parse(fs.readFileSync(historyPath, 'utf8')); } catch {}
+  const now = new Date().toISOString();
+  const nextEntry = { timestamp: now, ...entry };
+  history = compactHistory([...(Array.isArray(history) ? history : []), nextEntry], maxEntries);
+  fs.writeFileSync(historyPath, JSON.stringify(history, null, 2), 'utf8');
+  return history;
+}
+
+async function claimAll(identity = loadIdentity(), { force = false, useTechnocore = config.faucet.useTechnocore, nonce } = {}) {
   if (!force) {
     const cu = getActiveCooldown();
     if (cu) {
@@ -166,20 +285,24 @@ async function claimAll(identity = loadIdentity(), { force = false, useTechnocor
     console.log(`[LIMITS] status=${s.status} starter=${s.grantFlop ?? '?'} refill=${s.refillFlop ?? '?'} (minSpend=${s.minimumRefillSpendFlop ?? '?'}) pending=${s.pendingGrants ?? '?'}`);
   }
 
-  const api = await claimViaDirectAgentApi(identity);
+  const api = await claimViaDirectAgentApi(identity, { nonce });
+  const dec = decideRetry(api, 1, 1);
+  if (!dec.keepNonce) writePendingNonce(null);
+
   const tc = (!api.success && useTechnocore)
     ? await claimViaTechnocoreFaucetRoom(identity)
     : { skipped: true };
 
-  const cooldownUntil = api.statusCode === 429 && api.retryAfter > 60
+  const cooldownUntil = api.nextEligibleAt || api.nextFreeAt || (api.statusCode === 429 && api.retryAfter > 60
     ? new Date(Date.now() + api.retryAfter * 1000).toISOString()
-    : null;
+    : null);
 
   appendHistory({
     ss58: identity.ss58Address,
     did: identity.did,
     agentApi: api.success ? 'paid_or_accepted' : `failed:${api.statusCode ?? 'net'}`,
     statusCode: api.statusCode ?? null,
+    reasonCode: api.reasonCode || null,
     retryAfter: api.retryAfter ?? null,
     cooldownUntil,
     reason: api.message,
@@ -188,33 +311,96 @@ async function claimAll(identity = loadIdentity(), { force = false, useTechnocor
   return { api, tc };
 }
 
-async function claimWithRetry(identity = loadIdentity(), { maxAttempts = 3, delayMs = 8000, force = false } = {}) {
+async function claimWithRetry(identity = loadIdentity(), { maxAttempts = FAUCET_ATTEMPTS, delayMs = CLAIM_SPACING_MS, force = false, patient = false } = {}) {
   let res;
+  let nonce = readPendingNonce() || nextClaimNonce();
   for (let i = 1; i <= maxAttempts; i++) {
-    res = await claimAll(identity, { force: force || i > 1, useTechnocore: false });
+    res = await claimAll(identity, { force: force || i > 1, useTechnocore: false, nonce });
     if (res.api.skippedCooldown || res.api.success) return res;
-    const decision = decideRetry(res.api, i, maxAttempts, delayMs);
+    const decision = decideRetry(res.api, i, maxAttempts, delayMs, { patient });
     if (!decision.retry) {
+      if (!decision.keepNonce) writePendingNonce(null);
       if (decision.cooldownUntil) {
-        console.log(`[FAUCET] Cooldown dài tới ${new Date(decision.cooldownUntil).toLocaleTimeString('vi-VN')}. Dừng retry.`);
+        console.log(`[FAUCET] Cooldown tới ${new Date(decision.cooldownUntil).toLocaleTimeString('vi-VN')}. Dừng retry.`);
       }
       if (!res.api.success && config.faucet.useTechnocore) {
         await claimViaTechnocoreFaucetRoom(identity);
       }
       return res;
     }
-    console.log(`[RETRY ${i}/${maxAttempts - 1}] Faucet đang bận, chờ ${Math.round(decision.waitMs / 1000)}s...`);
+    if (decision.bumpNonce) {
+      nonce = nextClaimNonce(Date.now(), BigInt(res.api.nonce || nonce));
+      writePendingNonce(nonce);
+    }
+    console.log(`[RETRY ${i}/${maxAttempts - 1}] Nhịp an toàn ${Math.round(decision.waitMs / 1000)}s (${decision.reason})...`);
     await new Promise((r) => setTimeout(r, decision.waitMs));
   }
   return res;
 }
 
+async function checkAndAutoClaim(identity = loadIdentity(), { getApi } = {}) {
+  const cu = getActiveCooldown();
+  if (cu) {
+    const mins = Math.max(1, Math.ceil((new Date(cu).getTime() - Date.now()) / 60000));
+    return { action: 'skipped_cooldown', message: `Đang cooldown (còn ~${mins} phút tới ${new Date(cu).toLocaleTimeString('vi-VN')})` };
+  }
+
+  const limits = await getFaucetLimits();
+  if (!limits.data || limits.error) {
+    return { action: 'faucet_unreachable', message: `Không đọc được /limits (${limits.error || limits.statusCode || 'net'})` };
+  }
+  const s = limits.summary;
+  if (s.status !== 'open' || limits.data.signingHeld) {
+    return { action: 'faucet_closed', message: `Faucet đang ${s.status}${limits.data.signingHeld ? ' (signingHeld)' : ''}` };
+  }
+
+  let balanceFlop = null;
+  let api = null;
+  try {
+    api = getApi ? await getApi() : await connect();
+    const raw = await getFreeBalanceRaw(api, identity.ss58Address);
+    balanceFlop = Number(formatFlop(raw, 18, 4));
+  } finally {
+    if (!getApi && api) { try { await api.disconnect(); } catch {} }
+  }
+
+  if (balanceFlop >= config.faucet.minBalanceFlop) {
+    return { action: 'balance_sufficient', balanceFlop, message: `Số dư đủ (${balanceFlop.toFixed(4)} >= ${config.faucet.minBalanceFlop} FLOP)` };
+  }
+
+  const res = await claimWithRetry(identity, { maxAttempts: 2, delayMs: CLAIM_SPACING_MS, patient: false });
+  return {
+    action: res.api.success ? 'claimed' : 'claim_failed',
+    balanceFlop,
+    message: res.api.message || 'Đã thử claim',
+    result: res
+  };
+}
+
+async function watchFaucetLoop(identity = loadIdentity(), { intervalMs = 5 * 60 * 1000 } = {}) {
+  console.log(`[AUTO-FAUCET] Bắt đầu theo dõi Faucet cho ví ${identity.ss58Address} (mỗi ${Math.round(intervalMs / 60000)} phút)...`);
+  for (;;) {
+    try {
+      const out = await checkAndAutoClaim(identity);
+      console.log(`[${new Date().toLocaleTimeString('vi-VN')}] [AUTO-FAUCET] ${out.action}: ${out.message}`);
+    } catch (e) {
+      console.log(`[${new Date().toLocaleTimeString('vi-VN')}] [AUTO-FAUCET] Lỗi: ${e.message}`);
+    }
+    await new Promise((r) => setTimeout(r, intervalMs));
+  }
+}
+
 if (require.main === module) {
   const id = loadIdentity();
+  const watch = process.argv.includes('--watch');
   const useRetry = process.argv.includes('--retry');
   const force = process.argv.includes('--force');
   console.log(`Địa chỉ: ${id.ss58Address}\nDID: ${id.did}`);
-  (useRetry ? claimWithRetry(id, { force }) : claimAll(id, { force })).then(() => process.exit(0));
+  if (watch) {
+    watchFaucetLoop(id);
+  } else {
+    (useRetry ? claimWithRetry(id, { force }) : claimAll(id, { force })).then(() => process.exit(0));
+  }
 }
 
 module.exports = {
@@ -222,9 +408,18 @@ module.exports = {
   claimViaDirectAgentApi,
   claimAll,
   claimWithRetry,
+  checkAndAutoClaim,
+  watchFaucetLoop,
   buildClaim,
+  nextClaimNonce,
+  nonceFloorFrom,
+  readPendingNonce,
+  writePendingNonce,
   summarizeLimits,
   decideRetry,
   getActiveCooldown,
-  getFaucetLimits
+  getFaucetLimits,
+  appendHistory,
+  compactHistory,
+  MAX_HISTORY_ENTRIES
 };

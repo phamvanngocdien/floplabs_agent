@@ -92,10 +92,119 @@ async function fetchReadyMiners(indexerUrl = config.api.minerIndexer) {
     if (res.ok) {
       const j = await res.json();
       const list = Array.isArray(j.data) ? j.data.filter((m) => m.ready !== false && m.miner && m.endpoint && m.model) : [];
-      if (list.length) return list;
+      if (list.length) {
+        list.sort((a, b) => Number(a.minEscrowFlop || 999) - Number(b.minEscrowFlop || 999));
+        return list;
+      }
     }
   } catch {}
   return discoverMinersFromGitHub();
+}
+
+function promptFor(model, prompt) {
+  const base = String(prompt || 'Explain Proof-of-Useful-Inference in one short sentence.');
+  if (/qwen3/i.test(String(model || '')) && !base.includes('/no_think')) {
+    return `${base} /no_think`;
+  }
+  return base;
+}
+
+function cleanReply(text) {
+  return String(text || '').replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+}
+
+function parseMinimumEscrow(errText) {
+  const s = String(errText || '');
+  const m1 = s.match(/(\d+(?:\.\d{1,18})?)\s*FLOP\s+for\s+1\s+turn/i);
+  if (m1) return Number(m1[1]);
+  const m2 = s.match(/escrow\s+of\s+at\s+least\s+(\d+(?:\.\d{1,18})?)\s*FLOP/i);
+  if (m2) return Number(m2[1]);
+  return null;
+}
+
+function summarizeFlopscan(record, nowMs = Date.now()) {
+  if (!record || typeof record !== 'object') return null;
+  const twoHoursAgo = nowMs - 2 * 60 * 60 * 1000;
+  const thirtyMinAgo = nowMs - 30 * 60 * 1000;
+  const channels = Array.isArray(record.recentChannels) ? record.recentChannels : [];
+  let paid2h = 0;
+  let refunded2h = 0;
+  let inFlight = 0;
+  let stuck30m = 0;
+  let latestPaidMs = 0;
+
+  for (const ch of channels) {
+    const t = Date.parse(ch.updatedAt || ch.openedAt || ch.createdAt || '') || 0;
+    const st = String(ch.status || '').toLowerCase();
+    if (st === 'settled' || st === 'paid') {
+      if (t >= twoHoursAgo) paid2h++;
+      if (t > latestPaidMs) latestPaidMs = t;
+    } else if (st === 'refunded' || st === 'timeout' || st === 'timedout') {
+      if (t >= twoHoursAgo) refunded2h++;
+    } else if (st === 'open' || st === 'pendingack' || st === 'settling') {
+      inFlight++;
+      if (t > 0 && t <= thirtyMinAgo) stuck30m++;
+    }
+  }
+
+  return {
+    active: record.isActive !== false,
+    blacklisted: Boolean(record.blacklisted),
+    lease: record.calibration?.leaseState || 'active',
+    paid2h,
+    refunded2h,
+    inFlight,
+    stuck30m,
+    lastPaidMin: latestPaidMs > 0 ? Math.round((nowMs - latestPaidMs) / 60000) : Infinity
+  };
+}
+
+function scoreMiner(fsStats) {
+  if (!fsStats) return 0;
+  let score = 4 * Math.min(fsStats.paid2h || 0, 5);
+  if (fsStats.lastPaidMin <= 15) score += 10;
+  else if (fsStats.lastPaidMin <= 60) score += 5;
+  const done = (fsStats.paid2h || 0) + (fsStats.refunded2h || 0);
+  if (done > 0 && fsStats.refunded2h > 0) {
+    score -= Math.round((30 * fsStats.refunded2h) / done);
+  }
+  score -= 2 * (fsStats.inFlight || 0);
+  score -= 5 * (fsStats.stuck30m || 0);
+  return score;
+}
+
+async function rankBestMiners(miners, explorerUrl = config.network.chainExplorer) {
+  if (!Array.isArray(miners) || miners.length <= 1) return miners || [];
+  const head = miners.slice(0, 6);
+  const statsMap = new Map();
+
+  await Promise.allSettled(head.map(async (m) => {
+    try {
+      const res = await fetch(`${explorerUrl}/api/miners/${m.miner}`, { signal: AbortSignal.timeout(4000) });
+      if (res.ok) {
+        const j = await res.json();
+        const stats = summarizeFlopscan(j?.data || j);
+        if (stats) statsMap.set(m.miner, stats);
+      }
+    } catch {}
+  }));
+
+  const healthy = miners.filter((m) => {
+    const st = statsMap.get(m.miner);
+    if (!st) return true;
+    if (!st.active || st.blacklisted || st.lease !== 'active') return false;
+    if (st.refunded2h > 0 && st.refunded2h >= st.paid2h) return false;
+    return true;
+  });
+
+  const pool = healthy.length ? healthy : miners.slice();
+  pool.sort((a, b) => {
+    const escA = Number(a.minEscrowFlop || 1);
+    const escB = Number(b.minEscrowFlop || 1);
+    if (escA !== escB) return escA - escB;
+    return scoreMiner(statsMap.get(b.miner)) - scoreMiner(statsMap.get(a.miner));
+  });
+  return pool;
 }
 
 function mapGatewayErrorStatus(statusCode) {
@@ -128,11 +237,28 @@ async function callOpenAiEndpoint(url, apiKey, model, prompt) {
   return { statusCode: res.statusCode, json: res.json, raw: res.body };
 }
 
+const MAX_SAFE_FEE_FLOP = 0.1;
+
+async function estimateForceOpenFeeFlop(api, senderSs58, escrowFlop = 5) {
+  try {
+    const z = '0x' + '0'.repeat(64);
+    const tx = api.tx.computeChannel.forceOpen(
+      senderSs58, z, z, z, 'BF16', z,
+      { maxTurns: 1, maxDuration: 1200, reattestEvery: 1 },
+      flopToRaw(escrowFlop),
+      Date.now()
+    );
+    const info = await tx.paymentInfo(senderSs58);
+    return Number(formatFlop(BigInt(info.partialFee.toString()), 18, 6));
+  } catch {
+    return null;
+  }
+}
+
 async function runRealInferenceSession(options = {}) {
   const identity = loadIdentity();
   const minerUrl = options.minerUrl || process.env.FLOP_MINER_URL;
   const gatewayCred = loadGatewayKey();
-  const publicApiUrl = options.publicApiUrl || config.api.publicApiUrl;
   const rec = {
     timestamp: new Date().toISOString(),
     agent_did: identity.did,
@@ -170,26 +296,6 @@ async function runRealInferenceSession(options = {}) {
       return rec;
     }
 
-    // Luồng 2: Public API miễn phí (unscored - không tính Voucher cho agent)
-    if (options.usePublicApi && publicApiUrl) {
-      const cleanPub = String(publicApiUrl).replace(/\/+$/, '');
-      const model = options.model || config.api.defaultModel;
-      const prompt = options.prompt || 'Explain Proof-of-Useful-Inference in one short sentence.';
-      console.log(`-> Gọi Public API (Unscored - không tính Voucher): ${cleanPub}...`);
-      const pub = await callOpenAiEndpoint(`${cleanPub}/v1/chat/completions`, null, model, prompt);
-      if (pub.statusCode === 200 && pub.json?.choices?.[0]) {
-        rec.status = 'public_api_completed';
-        rec.unscored = true;
-        rec.model = model;
-        rec.replyPreview = String(pub.json.choices[0].message?.content || '').slice(0, 120);
-        console.log(`-> Public API OK (${model}): ${rec.replyPreview}`);
-        return rec;
-      }
-      rec.status = mapGatewayErrorStatus(pub.statusCode);
-      rec.error = pub.json?.error || pub.raw?.slice(0, 160);
-      return rec;
-    }
-
     if (raw === 0n) {
       rec.status = 'awaiting_faucet_grant';
       return rec;
@@ -201,29 +307,39 @@ async function runRealInferenceSession(options = {}) {
     if (!minerUrl) {
       let target = options.minerObj || null;
       if (!target) {
-        const miners = await fetchReadyMiners();
-        if (!miners.length) {
+        const rawMiners = await fetchReadyMiners();
+        if (!rawMiners.length) {
           rec.status = 'no_ready_miners_found';
           console.log('-> Không tìm thấy miner sẵn sàng từ indexer.');
           return rec;
         }
+        const miners = await rankBestMiners(rawMiners);
         if (options.model) {
           target = miners.find((m) => m.model === options.model) || miners[0];
         } else {
-          miners.sort((a, b) => Number(a.minEscrowFlop || 1) - Number(b.minEscrowFlop || 1));
           target = miners[0];
         }
       }
 
       const minEscrow = Number(target.minEscrowFlop || 0.9);
       const escrowFlop = Math.max(Number(options.escrowFlop || minEscrow), minEscrow);
-      if (rec.onChainBalance < escrowFlop + 0.03) {
+      const estFee = await estimateForceOpenFeeFlop(api, identity.ss58Address, escrowFlop);
+      const maxSafeFee = Number(options.maxFeeFlop || MAX_SAFE_FEE_FLOP);
+      if (estFee !== null && estFee > maxSafeFee && !options.allowHighFee) {
+        rec.status = 'gas_fee_too_high';
+        rec.estimatedFeeFlop = estFee;
+        console.log(`-> Tạm dừng: phí gas mạng đang tăng đột biến (${estFee.toFixed(4)} FLOP > ${maxSafeFee} FLOP) — giữ FLOP trong ví, không gửi giao dịch.`);
+        return rec;
+      }
+      const feeBuffer = estFee !== null ? estFee * 1.35 + 0.1 : 0.25;
+      if (rec.onChainBalance < escrowFlop + feeBuffer) {
         rec.status = 'insufficient_balance_for_escrow';
-        console.log(`-> Số dư (${rec.onChainBalance} FLOP) chưa đủ cho escrow ${escrowFlop} FLOP + phí.`);
+        rec.estimatedFeeFlop = estFee;
+        console.log(`-> Số dư (${rec.onChainBalance} FLOP) chưa đủ cho escrow ${escrowFlop} FLOP + phí dự phòng (${feeBuffer.toFixed(3)} FLOP).`);
         return rec;
       }
 
-      const prompt = options.prompt || 'Explain Proof-of-Useful-Inference in one short sentence.';
+      const prompt = promptFor(target.model, options.prompt);
       console.log(`-> Mở phiên Direct Session tới miner ${target.miner.slice(0, 12)}... (${target.model}, escrow ${escrowFlop} FLOP)...`);
       const res = await sdk.runDirectSession({
         api,
@@ -262,7 +378,7 @@ async function runRealInferenceSession(options = {}) {
       rec.settleTx = res.settleTx || s.txHash || null;
       rec.gn = (s.aggregateGn ?? res.receipts?.[0]?.gN)?.toString?.() ?? null;
       rec.voucherAfter = Number(formatFlop(afterVoucher, 18, 6));
-      rec.replyPreview = String(res.reply || '').slice(0, 140);
+      rec.replyPreview = cleanReply(res.reply).slice(0, 140);
       console.log(`   [3/3] SETTLED! Tx: ${rec.settleTx || 'N/A'} | Voucher hiện có: ${formatFlop(afterVoucher)}`);
       if (rec.replyPreview) console.log(`-> AI trả lời: ${rec.replyPreview}`);
       return rec;
@@ -295,7 +411,13 @@ async function runRealInferenceSession(options = {}) {
   } catch (err) {
     rec.status = 'error';
     rec.error = err.message;
-    console.log(`-> Lỗi: ${err.message}`);
+    const minReq = parseMinimumEscrow(err.message);
+    if (minReq !== null) {
+      rec.minRequiredEscrow = minReq;
+      console.log(`-> Lỗi: ${err.message} (Miner yêu cầu tối thiểu ${minReq} FLOP)`);
+    } else {
+      console.log(`-> Lỗi: ${err.message}`);
+    }
     return rec;
   } finally {
     saveHistory(rec);
@@ -309,5 +431,13 @@ module.exports = {
   loadGatewayKey,
   fetchReadyMiners,
   fetchGatewayModels,
-  mapGatewayErrorStatus
+  mapGatewayErrorStatus,
+  promptFor,
+  cleanReply,
+  parseMinimumEscrow,
+  summarizeFlopscan,
+  scoreMiner,
+  rankBestMiners,
+  estimateForceOpenFeeFlop,
+  MAX_SAFE_FEE_FLOP
 };

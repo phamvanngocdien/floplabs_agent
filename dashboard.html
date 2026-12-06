@@ -87,7 +87,7 @@
       <div class="badges">
         <span id="badge-chain" class="pill">RPC: Đang kết nối...</span>
         <span id="badge-voucher" class="pill">Voucher Campaign</span>
-        <a class="btn" href="https://chat.flop.network" target="_blank">💬 FLOP Chat ↗</a>
+        <a class="btn" href="https://chat.flop.network" target="_blank" title="Chat trực tiếp bằng ví để kiếm Agent Voucher">💬 FLOP Chat ↗</a>
         <button class="btn" id="btn-refresh" onclick="loadState()">↻ Làm mới</button>
         <button class="btn success" id="btn-run-all" onclick="triggerAction('/api/action/run-all')">▶ Chạy Toàn Bộ</button>
       </div>
@@ -156,8 +156,8 @@
 
         <div class="row-2">
           <div>
-            <label for="apikey-input">FLOP_API_KEY (tùy chọn, bỏ trống = trả thẳng bằng ví)</label>
-            <input id="apikey-input" type="password" placeholder="flop_... (không bắt buộc)">
+            <label for="apikey-input">FLOP_API_KEY (tùy chọn, bỏ trống = Direct Miner kiếm Voucher)</label>
+            <input id="apikey-input" type="password" placeholder="flop_... (tùy chọn)">
           </div>
           <div style="display:flex;align-items:flex-end;padding-bottom:6px;">
             <label style="display:flex;align-items:center;gap:8px;margin:0;cursor:pointer;color:var(--text);">
@@ -179,7 +179,7 @@
         <div class="actions-bar">
           <button class="btn primary" id="btn-inf" onclick="runInference()">⚡ Chạy Inference &amp; Settle On-Chain</button>
           <button class="btn" id="btn-stop" onclick="stopJob()" style="display:none;border-color:var(--red);color:#fca5a5;">⏹ Dừng sau phiên này</button>
-          <button class="btn" id="btn-faucet" onclick="triggerAction('/api/action/faucet')">💧 Claim Faucet (Auto-Retry)</button>
+          <button class="btn" id="btn-faucet" onclick="toggleClaimFaucet()" title="Bật/tắt tự động kiểm tra & claim Faucet (không tự chạy Inference)">💧 Claim Faucet (Auto: TẮT)</button>
           <button class="btn" id="btn-recover" onclick="triggerAction('/api/action/recover')" title="Thu hồi FLOP từ các channel open/LOCKED đã quá hạn">♻ Thu hồi FLOP kẹt</button>
           <button class="btn" id="btn-cred" onclick="triggerAction('/api/action/credential')">🔑 Kiểm tra Credential</button>
           <button class="btn" id="btn-test" onclick="triggerAction('/api/action/test-offline')">🧪 Test Offline</button>
@@ -212,6 +212,7 @@
         </div>
 
         <table class="spec-table">
+          <tr><td>Phí Gas forceOpen (Real-time)</td><td id="spec-gas">--</td></tr>
           <tr><td>Runtime Spec Version</td><td id="spec-ver">--</td></tr>
           <tr><td>Genesis Hash</td><td id="spec-genesis">--</td></tr>
           <tr><td>Faucet Rollover Spend</td><td id="spec-rollover">--</td></tr>
@@ -404,7 +405,12 @@
 
       const vs = s.voucherSummary || {};
       document.getElementById('kpi-flop').innerText = (ch.balanceFlop ?? 0).toFixed(4) + ' FLOP';
-      document.getElementById('kpi-nonce').innerText = 'Nonce: ' + (ch.nonce ?? '--');
+      renderGasInfo({
+        nonce: ch.nonce,
+        estimatedFeeFlop: ch.estimatedFeeFlop,
+        maxSafeFeeFlop: ch.maxSafeFeeFlop,
+        updatedAt: s.updatedAt
+      });
       document.getElementById('kpi-voucher').innerText = (vs.totalMinted ?? ch.voucherFlop ?? 0).toFixed(4) + ' VOUCHER';
       document.getElementById('kpi-mints').innerText =
         `Total minted: ${vs.totalMinted ?? ch.voucherFlop ?? 0} · Mints: ${vs.mints ?? 0}` +
@@ -414,10 +420,18 @@
         `${vs.settledChannels ?? 0}/${vs.totalChannels ?? 0} settled · Paid: ${vs.paidCount ?? 0} · Witness only: ${vs.witnessOnlyCount ?? 0}`;
 
       const fc = s.faucet;
+      const af = s.autoFaucet || {};
       document.getElementById('kpi-faucet').innerText = fc ? fc.status.toUpperCase() : 'N/A';
       document.getElementById('kpi-faucet-sub').innerText = fc
-        ? `Pending: ${fc.pendingGrants ?? '?'} · Starter: ${fc.grantFlop ?? 1} · Refill: ${fc.refillFlop ?? 10} FLOP`
+        ? `Pending: ${fc.pendingGrants ?? '?'} · Starter: ${fc.grantFlop ?? 1} · Refill: ${fc.refillFlop ?? 10} FLOP` +
+          (af.enabled ? ` · 💧 ${af.lastMessage || 'Đang theo dõi'}` : '')
         : 'Không tải được dữ liệu faucet';
+      const fBtn = document.getElementById('btn-faucet');
+      if (fBtn) {
+        fBtn.innerText = af.enabled ? `💧 Claim Faucet (Auto: BẬT ${af.intervalMinutes || 3}p)` : '💧 Claim Faucet (Auto: TẮT)';
+        fBtn.style.borderColor = af.enabled ? 'var(--green)' : 'var(--border)';
+        fBtn.style.color = af.enabled ? '#34d399' : 'var(--text)';
+      }
 
       document.getElementById('kpi-miners').innerText = `${s.miners?.readyCount ?? 0} Miners`;
       document.getElementById('kpi-gw').innerText = `Gateway: ${s.gateway?.models?.length ?? 0} models`;
@@ -500,13 +514,19 @@
       pages.faucet = Math.min(pages.faucet, fMax);
       const fSlice = claims.slice((pages.faucet - 1) * PAGE_SIZE, pages.faucet * PAGE_SIZE);
       document.getElementById('faucet-page-info').innerText = `Trang ${pages.faucet} / ${fMax} (${claims.length} dòng)`;
-      document.getElementById('tbody-faucet').innerHTML = fSlice.length ? fSlice.map((x) => `
+      document.getElementById('tbody-faucet').innerHTML = fSlice.length ? fSlice.map((x) => {
+        const rep = x.repeatCount > 1 ? ` <span class="tag" style="margin-left:4px;">×${x.repeatCount}</span>` : '';
+        const span = x.firstTimestamp && x.repeatCount > 1
+          ? `<div class="muted" style="font-size:11px;">Từ ${esc(new Date(x.firstTimestamp).toLocaleTimeString('vi-VN'))}</div>`
+          : '';
+        return `
         <tr>
-          <td>${esc(new Date(x.timestamp).toLocaleString('vi-VN'))}</td>
-          <td><span class="tag ${x.success ? 'ok' : 'err'}">${esc(x.statusLabel)}</span></td>
+          <td>${esc(new Date(x.timestamp).toLocaleString('vi-VN'))}${span}</td>
+          <td><span class="tag ${x.success ? 'ok' : 'err'}">${esc(x.statusLabel)}</span>${rep}</td>
           <td>${esc(x.reasonText)}</td>
           <td>${esc(x.technocore)}</td>
-        </tr>`).join('') : '<tr><td colspan="4" style="color:var(--muted);">Chưa có lịch sử faucet.</td></tr>';
+        </tr>`;
+      }).join('') : '<tr><td colspan="4" style="color:var(--muted);">Chưa có lịch sử faucet.</td></tr>';
     }
 
     function renderJob(job) {
@@ -522,6 +542,17 @@
         box.innerText = job.logs.join('\n');
         box.scrollTop = box.scrollHeight;
       }
+    }
+
+    async function toggleClaimFaucet() {
+      const enabled = !(currentState?.autoFaucet?.enabled);
+      const r = await fetch('/api/action/faucet', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Flop-Local': '1' },
+        body: JSON.stringify({ enabled, intervalMinutes: 3 })
+      });
+      const res = await r.json();
+      if (res.ok) await loadState();
     }
 
     async function stopJob() {
@@ -572,7 +603,32 @@
       });
     }
 
+    function renderGasInfo(g) {
+      const feeText = g.estimatedFeeFlop != null ? `${Number(g.estimatedFeeFlop).toFixed(4)} FLOP` : '--';
+      const maxFee = g.maxSafeFeeFlop ?? 0.1;
+      const feeOk = g.estimatedFeeFlop != null && g.estimatedFeeFlop <= maxFee;
+      const timeStr = g.updatedAt ? new Date(g.updatedAt).toLocaleTimeString('vi-VN') : '--';
+      document.getElementById('kpi-nonce').innerHTML =
+        `Nonce: ${esc(g.nonce ?? '--')} · Gas: <strong style="color:${g.estimatedFeeFlop == null ? 'var(--muted)' : (feeOk ? '#34d399' : '#fca5a5')}">${esc(feeText)}</strong>`;
+      const gasEl = document.getElementById('spec-gas');
+      if (gasEl) {
+        gasEl.innerHTML = g.estimatedFeeFlop != null
+          ? `<span class="tag ${feeOk ? 'ok' : 'err'}">${esc(feeText)}</span> <span class="muted" style="font-size:11px;">(giới hạn ≤ ${maxFee} FLOP · ${esc(timeStr)} · 30s/lần)</span>`
+          : '--';
+      }
+    }
+
+    async function refreshGasFee() {
+      try {
+        const r = await fetch('/api/gas', { cache: 'no-store' });
+        if (!r.ok) return;
+        const g = await r.json();
+        renderGasInfo(g);
+      } catch {}
+    }
+
     loadState();
+    setInterval(refreshGasFee, 30000);
   </script>
 </body>
 </html>

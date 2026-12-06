@@ -13,8 +13,8 @@ const {
 } = require('./chain');
 const { loadIdentity } = require('./technocore_signer');
 const { generateAgentIdentity } = require('./generate_agent');
-const { claimWithRetry, getFaucetLimits } = require('./faucet_claim');
-const { runRealInferenceSession, fetchReadyMiners, loadGatewayKey } = require('./run_inference');
+const { claimWithRetry, getFaucetLimits, checkAndAutoClaim } = require('./faucet_claim');
+const { runRealInferenceSession, fetchReadyMiners, loadGatewayKey, estimateForceOpenFeeFlop, MAX_SAFE_FEE_FLOP } = require('./run_inference');
 
 const HOST = config.web.host;
 const PORT = config.web.port;
@@ -74,6 +74,106 @@ let activeJob = {
   result: null,
   error: null
 };
+
+let autoFaucetTimer = null;
+let autoFaucetBusy = false;
+const autoFaucetState = {
+  enabled: false,
+  intervalMinutes: 3,
+  lastCheckAt: null,
+  lastAction: 'idle',
+  lastMessage: 'Đang tắt'
+};
+
+async function runAutoFaucetTick() {
+  if (!autoFaucetState.enabled || autoFaucetBusy || activeJob.running) return;
+  autoFaucetBusy = true;
+  try {
+    const id = ensureIdentity();
+    const out = await checkAndAutoClaim(id, { getApi: getSharedApi });
+    autoFaucetState.lastCheckAt = new Date().toISOString();
+    autoFaucetState.lastAction = out.action;
+    autoFaucetState.lastMessage = out.message;
+  } catch (e) {
+    autoFaucetState.lastCheckAt = new Date().toISOString();
+    autoFaucetState.lastAction = 'error';
+    autoFaucetState.lastMessage = e.message;
+  } finally {
+    autoFaucetBusy = false;
+  }
+}
+
+function setAutoFaucet(enabled, intervalMinutes = 3) {
+  const mins = Math.min(60, Math.max(2, Math.floor(Number(intervalMinutes) || 3)));
+  autoFaucetState.enabled = Boolean(enabled);
+  autoFaucetState.intervalMinutes = mins;
+  if (autoFaucetTimer) { clearInterval(autoFaucetTimer); autoFaucetTimer = null; }
+  if (autoFaucetState.enabled) {
+    autoFaucetState.lastMessage = `Đang theo dõi Faucet (mỗi ${mins} phút)...`;
+    autoFaucetTimer = setInterval(runAutoFaucetTick, mins * 60 * 1000);
+    runAutoFaucetTick();
+  } else {
+    autoFaucetState.lastAction = 'idle';
+    autoFaucetState.lastMessage = 'Đang tắt';
+  }
+  return { ok: true, autoFaucet: autoFaucetState };
+}
+
+async function recoverChannelOnChain(api, pair, curBlock, chId) {
+  const onChain = await api.query.computeChannel.channels(chId);
+  if (onChain.isNone) return { status: 'missing' };
+  const ch = onChain.unwrap();
+  const stateStr = ch.state?.toString?.() || '';
+  const openedAt = Number(ch.openedAt?.toString?.() || 0);
+  const maxDur = Number(ch.sla?.maxDuration?.toString?.() || 1200);
+  const ackDeadline = Number(ch.ackDeadline?.toString?.() || 0);
+  const challengeEnd = Number(ch.challengeEnd?.toString?.() || 0);
+  const escrowStr = formatFlop(BigInt(ch.escrow.toString()), 18, 4);
+
+  const submit = (method) => new Promise((resolve, reject) => {
+    api.tx.computeChannel[method](chId).signAndSend(pair, ({ status, dispatchError }) => {
+      if (dispatchError) {
+        const msg = dispatchError.isModule
+          ? api.registry.findMetaError(dispatchError.asModule).name
+          : dispatchError.toString();
+        reject(new Error(msg));
+      } else if (status.isInBlock || status.isFinalized) {
+        resolve(status.isInBlock ? status.asInBlock.toHex() : status.asFinalized.toHex());
+      }
+    }).catch(reject);
+  });
+
+  if (stateStr === 'Settling') {
+    if (!challengeEnd || curBlock < challengeEnd) {
+      return { status: 'waiting', stateStr, remaining: Math.max(0, challengeEnd - curBlock), escrowStr };
+    }
+    const bh = await submit('finalize');
+    return { status: 'recovered', method: 'finalize', blockHash: bh, escrowStr };
+  }
+
+  if (stateStr === 'PendingAck') {
+    const deadline = ackDeadline || (openedAt + maxDur);
+    if (curBlock <= deadline) {
+      return { status: 'waiting', stateStr, remaining: deadline - curBlock, escrowStr };
+    }
+    const bh = await submit('expireForceOpen');
+    return { status: 'recovered', method: 'expireForceOpen', blockHash: bh, escrowStr };
+  }
+
+  if (stateStr !== 'Open') {
+    return { status: 'skipped', stateStr, escrowStr };
+  }
+  if (curBlock <= openedAt + maxDur) {
+    return { status: 'waiting', stateStr, remaining: openedAt + maxDur - curBlock, escrowStr };
+  }
+  try {
+    const bh = await submit('timeout');
+    return { status: 'recovered', method: 'timeout', blockHash: bh, escrowStr };
+  } catch (e1) {
+    const bh2 = await submit('expireForceOpen');
+    return { status: 'recovered', method: 'expireForceOpen', blockHash: bh2, escrowStr, note: e1.message };
+  }
+}
 
 function ensureIdentity() {
   const hasEnv = Boolean((process.env.FLOP_WALLET_SEED || '').trim() || (process.env.FLOP_WALLET_MNEMONIC || '').trim());
@@ -166,6 +266,8 @@ function normalizeClaimEntry(entry) {
   if (entry.retryAfter) reasonText += ` · Chờ ${Math.ceil(entry.retryAfter / 60)} phút`;
   return {
     timestamp: entry.timestamp,
+    firstTimestamp: entry.firstTimestamp || null,
+    repeatCount: entry.repeatCount || 1,
     success,
     statusLabel: success ? 'Faucet thành công' : 'Faucet thất bại',
     reasonText,
@@ -238,11 +340,12 @@ async function getFullState() {
   const chainPromise = (async () => {
     try {
       const api = await getSharedApi();
-      const [header, account, freeRaw, voucherRaw] = await Promise.all([
+      const [header, account, freeRaw, voucherRaw, estimatedFeeFlop] = await Promise.all([
         api.rpc.chain.getHeader(),
         api.query.system.account(identity.ss58Address),
         getFreeBalanceRaw(api, identity.ss58Address),
-        getAgentVoucherBalanceRaw(api, identity.ss58Address)
+        getAgentVoucherBalanceRaw(api, identity.ss58Address),
+        estimateForceOpenFeeFlop(api, identity.ss58Address, 5)
       ]);
       let campaignActive = config.voucher.campaignLive;
       let cutoffBlock = config.voucher.startBlock;
@@ -262,6 +365,8 @@ async function getFullState() {
         nonce: account.nonce.toNumber(),
         balanceFlop: Number(formatFlop(freeRaw, 18, 4)),
         voucherFlop: Number(formatFlop(voucherRaw, 18, 4)),
+        estimatedFeeFlop,
+        maxSafeFeeFlop: MAX_SAFE_FEE_FLOP,
         campaignActive,
         cutoffBlock
       };
@@ -357,6 +462,7 @@ async function getFullState() {
       inferences: mergedInferences,
       claims: [...localClaims].reverse().map(normalizeClaimEntry)
     },
+    autoFaucet: autoFaucetState,
     job: activeJob
   };
 }
@@ -427,6 +533,28 @@ function createWebServer() {
       }
     }
 
+    if (req.method === 'GET' && u.pathname === '/api/gas') {
+      try {
+        const identity = ensureIdentity();
+        const api = await getSharedApi();
+        const [header, account, estimatedFeeFlop] = await Promise.all([
+          api.rpc.chain.getHeader(),
+          api.query.system.account(identity.ss58Address),
+          estimateForceOpenFeeFlop(api, identity.ss58Address, 5)
+        ]);
+        return sendJson(res, 200, {
+          block: header.number.toNumber(),
+          nonce: account.nonce.toNumber(),
+          estimatedFeeFlop,
+          maxSafeFeeFlop: MAX_SAFE_FEE_FLOP,
+          updatedAt: new Date().toISOString()
+        });
+      } catch (e) {
+        sharedApi = null;
+        return sendJson(res, 500, { error: e.message });
+      }
+    }
+
     if (req.method === 'GET' && u.pathname === '/api/job') {
       return sendJson(res, 200, activeJob);
     }
@@ -451,47 +579,25 @@ function createWebServer() {
         if (!targets.length) {
           const exp = await fetchJson(`${config.network.chainExplorer}/api/compute-channels?agent=${id.ss58Address}&limit=200`, 12000);
           const list = Array.isArray(exp?.data) ? exp.data : (cachedExplorerChannels || []);
-          targets = list.filter((c) => c.status === 'open').map((c) => c.channelId);
+          targets = list
+            .filter((c) => ['open', 'pendingack', 'settling'].includes(String(c.status || '').toLowerCase()))
+            .map((c) => c.channelId);
         }
         if (!targets.length) {
-          console.log('Không có channel nào đang ở trạng thái open/LOCKED.');
+          console.log('Không có channel nào đang ở trạng thái open/pendingAck/settling.');
           return { recovered: 0 };
         }
         let recovered = 0;
         for (const chId of targets) {
-          const onChain = await api.query.computeChannel.channels(chId);
-          if (onChain.isNone) { console.log(`Channel ${chId.slice(0, 14)}... không còn tồn tại trên chuỗi.`); continue; }
-          const ch = onChain.unwrap();
-          const stateStr = ch.state?.toString?.() || '';
-          const openedAt = Number(ch.openedAt?.toString?.() || 0);
-          const maxDur = Number(ch.sla?.maxDuration?.toString?.() || 1200);
-          const escrowStr = formatFlop(BigInt(ch.escrow.toString()), 18, 4);
-          if (stateStr !== 'Open') { console.log(`Channel ${chId.slice(0, 14)}... trạng thái ${stateStr}, bỏ qua.`); continue; }
-          if (curBlock <= openedAt + maxDur) {
-            console.log(`Channel ${chId.slice(0, 14)}... chưa hết hạn (còn ${openedAt + maxDur - curBlock} blocks).`);
-            continue;
-          }
-          console.log(`Đang thu hồi ${escrowStr} FLOP từ channel ${chId.slice(0, 14)}...`);
-          const submit = (method) => new Promise((resolve, reject) => {
-            api.tx.computeChannel[method](chId).signAndSend(pair, ({ status, dispatchError }) => {
-              if (dispatchError) {
-                const msg = dispatchError.isModule
-                  ? api.registry.findMetaError(dispatchError.asModule).name
-                  : dispatchError.toString();
-                reject(new Error(msg));
-              } else if (status.isInBlock || status.isFinalized) {
-                resolve(status.isInBlock ? status.asInBlock.toHex() : status.asFinalized.toHex());
-              }
-            }).catch(reject);
-          });
-          try {
-            const bh = await submit('timeout');
-            console.log(`✔ Thu hồi thành công ${escrowStr} FLOP qua timeout() tại block ${bh}`);
-            recovered++;
-          } catch (e1) {
-            console.log(`timeout() báo: ${e1.message}, thử expireForceOpen()...`);
-            const bh2 = await submit('expireForceOpen');
-            console.log(`✔ Thu hồi thành công ${escrowStr} FLOP qua expireForceOpen() tại block ${bh2}`);
+          const r = await recoverChannelOnChain(api, pair, curBlock, chId);
+          if (r.status === 'missing') {
+            console.log(`Channel ${chId.slice(0, 14)}... không còn tồn tại trên chuỗi.`);
+          } else if (r.status === 'skipped') {
+            console.log(`Channel ${chId.slice(0, 14)}... trạng thái ${r.stateStr}, bỏ qua.`);
+          } else if (r.status === 'waiting') {
+            console.log(`Channel ${chId.slice(0, 14)}... (${r.stateStr}) chưa hết hạn (còn ${r.remaining} blocks).`);
+          } else if (r.status === 'recovered') {
+            console.log(`✔ Thu hồi thành công ${r.escrowStr} FLOP qua ${r.method}() tại block ${r.blockHash}`);
             recovered++;
           }
         }
@@ -502,8 +608,10 @@ function createWebServer() {
     }
 
     if (req.method === 'POST' && u.pathname === '/api/action/faucet') {
-      const id = ensureIdentity();
-      return sendJson(res, 200, startJob('Claim Faucet Testnet', () => claimWithRetry(id)));
+      let body = {};
+      try { body = await readBody(req); } catch {}
+      const next = body.enabled !== undefined ? Boolean(body.enabled) : !autoFaucetState.enabled;
+      return sendJson(res, 200, setAutoFaucet(next, body.intervalMinutes));
     }
 
     if (req.method === 'POST' && u.pathname === '/api/action/inference') {

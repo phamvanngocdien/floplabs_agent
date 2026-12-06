@@ -22,6 +22,7 @@ Mở **Menu tương tác** (`↑`/`↓` + `Enter` hoặc bấm số `1`–`9`):
 - **Docs:** [https://docs.flop.network](https://docs.flop.network)
 - **Explorer:** [https://testnet.flopscan.io](https://testnet.flopscan.io)
 - **Faucet:** [https://faucet.flop.network](https://faucet.flop.network)
+- **FLOP Chat (kiếm Agent Voucher):** [https://chat.flop.network](https://chat.flop.network)
 - **Testnet Gateway:** [https://gateway.testnet.flop.network](https://gateway.testnet.flop.network)
 - **Miner Indexer:** [https://flop.tensormesh.app](https://flop.tensormesh.app)
-- **SDK & CLI:** `@flop-labs/sdk@0.14.0`, `@flop-labs/cli@0.10.5`
+- **SDK & CLI:** `@flop-labs/sdk@0.15.0`, `@flop-labs/cli@0.11.0`

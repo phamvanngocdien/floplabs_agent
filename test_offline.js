@@ -10,9 +10,9 @@ const { cryptoWaitReady, ed25519Verify, decodeAddress, mnemonicValidate } = requ
 const { u8aWrapBytes } = require('@polkadot/util');
 const { generateAgentIdentity, toBase58 } = require('./generate_agent');
 const { buildExport, makeKeystore } = require('./export_wallet');
-const { buildClaim, decideRetry, summarizeLimits, getActiveCooldown } = require('./faucet_claim');
+const { buildClaim, decideRetry, summarizeLimits, getActiveCooldown, nextClaimNonce, nonceFloorFrom, appendHistory, compactHistory } = require('./faucet_claim');
 const { signTechnocoreSay, validateIdentity } = require('./technocore_signer');
-const { mapGatewayErrorStatus } = require('./run_inference');
+const { mapGatewayErrorStatus, promptFor, cleanReply, parseMinimumEscrow, summarizeFlopscan, scoreMiner } = require('./run_inference');
 
 (async () => {
   await cryptoWaitReady();
@@ -91,6 +91,66 @@ const { mapGatewayErrorStatus } = require('./run_inference');
   assert.strictEqual(mapGatewayErrorStatus(404), 'model_not_found');
   assert.strictEqual(mapGatewayErrorStatus(429), 'rate_limited');
   assert.strictEqual(mapGatewayErrorStatus(503), 'gateway_unavailable');
+
+  // 13. nextClaimNonce, nonceFloorFrom, CAP_REASONS & patient/keepNonce
+  const floor = nonceFloorFrom('sign a nonce greater than 1796114309026000000');
+  assert.strictEqual(floor, 1796114309026000000n);
+  assert(BigInt(nextClaimNonce(1000, floor)) > floor);
+  assert.strictEqual(decideRetry({ success: false, statusCode: 429, reasonCode: 'agent_spend_missing' }, 1, 3).retry, false);
+  assert.strictEqual(decideRetry({ success: false, statusCode: 403 }, 1, 3).retry, false);
+  assert.strictEqual(decideRetry({ success: false, statusCode: 429, retryAfter: 300 }, 1, 3, 60000, { patient: true }).retry, true);
+  assert.strictEqual(decideRetry({ success: false, statusCode: 503 }, 1, 3, 60000).keepNonce, true);
+  assert.strictEqual(decideRetry({ success: false, statusCode: 503, reasonCode: 'faucet_busy' }, 1, 3, 60000).bumpNonce, true);
+
+  // 14. Tối ưu kiếm Voucher: promptFor (/no_think), cleanReply, parseMinimumEscrow, scoreMiner
+  assert.strictEqual(promptFor('qwen/qwen3-14b', 'Hello'), 'Hello /no_think');
+  assert.strictEqual(promptFor('qwen/qwen3-14b', 'Hello /no_think'), 'Hello /no_think');
+  assert.strictEqual(promptFor('llama-3.1-8b', 'Hello'), 'Hello');
+  assert.strictEqual(cleanReply('<think>internal reasoning</think>Final answer'), 'Final answer');
+  assert.strictEqual(parseMinimumEscrow('Miner requires 1.5 FLOP for 1 turn'), 1.5);
+  assert.strictEqual(parseMinimumEscrow('Need escrow of at least 0.9000 FLOP'), 0.9);
+  assert.strictEqual(parseMinimumEscrow('Other error'), null);
+  const now = Date.now();
+  const fsHealthy = summarizeFlopscan({
+    isActive: true,
+    blacklisted: false,
+    calibration: { leaseState: 'active' },
+    recentChannels: [
+      { status: 'settled', updatedAt: new Date(now - 5 * 60000).toISOString() },
+      { status: 'settled', updatedAt: new Date(now - 10 * 60000).toISOString() }
+    ]
+  }, now);
+  const fsBad = summarizeFlopscan({
+    isActive: true,
+    blacklisted: false,
+    calibration: { leaseState: 'active' },
+    recentChannels: [
+      { status: 'refunded', updatedAt: new Date(now - 5 * 60000).toISOString() },
+      { status: 'open', updatedAt: new Date(now - 45 * 60000).toISOString() }
+    ]
+  }, now);
+  assert(scoreMiner(fsHealthy) > scoreMiner(fsBad));
+
+  // 15. Gộp & giới hạn lịch sử faucet (tránh phình log khi lặp lỗi giống nhau)
+  const histFile = path.join(path.dirname(tmp), 'claim_history_test.json');
+  for (let i = 0; i < 5; i++) {
+    appendHistory({ ss58: id.ss58Address, agentApi: 'failed:503', reasonCode: 'low_balance', reason: 'Faucet đang low_balance' }, histFile, 3);
+  }
+  appendHistory({ ss58: id.ss58Address, agentApi: 'paid_or_accepted', reason: 'Cấp thành công' }, histFile, 3);
+  appendHistory({ ss58: id.ss58Address, agentApi: 'failed:429', reasonCode: 'ip_cooldown', reason: 'Cooldown' }, histFile, 3);
+  appendHistory({ ss58: id.ss58Address, agentApi: 'paid_or_accepted', reason: 'Cấp thành công 2' }, histFile, 3);
+  const hSaved = JSON.parse(fs.readFileSync(histFile, 'utf8'));
+  assert.strictEqual(hSaved.length, 3);
+  assert.strictEqual(hSaved[0].agentApi, 'paid_or_accepted');
+  const compacted = compactHistory([
+    { timestamp: '2026-12-06T01:00:00Z', ss58: 'a', agentApi: 'failed:503', reasonCode: 'low_balance', reason: 'busy' },
+    { timestamp: '2026-12-06T01:01:00Z', ss58: 'a', agentApi: 'failed:503', reasonCode: 'low_balance', reason: 'busy' },
+    { timestamp: '2026-12-06T01:02:00Z', ss58: 'a', agentApi: 'failed:503', reasonCode: 'low_balance', reason: 'busy' }
+  ]);
+  assert.strictEqual(compacted.length, 1);
+  assert.strictEqual(compacted[0].repeatCount, 3);
+  assert.strictEqual(compacted[0].firstTimestamp, '2026-12-06T01:00:00Z');
+  fs.unlinkSync(histFile);
 
   console.log('TẤT CẢ KIỂM THỬ OFFLINE ĐỀU ĐẠT');
   process.exit(0);
