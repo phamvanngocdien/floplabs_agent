@@ -95,17 +95,66 @@ const autoFarmState = {
   lastMessage: 'Đang tắt'
 };
 
+async function runWithConsoleCapture(fn) {
+  const origLog = console.log;
+  const origErr = console.error;
+  console.log = (...args) => {
+    const msg = args.map((a) => (typeof a === 'string' ? a : JSON.stringify(a))).join(' ');
+    appendJobLog(msg);
+    origLog.apply(console, args);
+  };
+  console.error = (...args) => {
+    const msg = args.map((a) => (typeof a === 'string' ? a : JSON.stringify(a))).join(' ');
+    appendJobLog(`ERR: ${msg}`);
+    origErr.apply(console, args);
+  };
+  try {
+    return await fn();
+  } finally {
+    console.log = origLog;
+    console.error = origErr;
+  }
+}
+
+let autoFaucetCooldownTimer = null;
+
+function scheduleAutoFaucetNext(delayMs) {
+  if (autoFaucetTimer) { clearInterval(autoFaucetTimer); autoFaucetTimer = null; }
+  if (autoFaucetCooldownTimer) { clearTimeout(autoFaucetCooldownTimer); autoFaucetCooldownTimer = null; }
+  if (!autoFaucetState.enabled) return;
+  if (delayMs && delayMs > autoFaucetState.intervalMinutes * 60 * 1000) {
+    autoFaucetCooldownTimer = setTimeout(() => {
+      autoFaucetCooldownTimer = null;
+      if (autoFaucetState.enabled) {
+        autoFaucetTimer = setInterval(runAutoFaucetTick, autoFaucetState.intervalMinutes * 60 * 1000);
+        runAutoFaucetTick();
+      }
+    }, Math.min(delayMs + 2000, 24 * 60 * 60 * 1000));
+  } else {
+    autoFaucetTimer = setInterval(runAutoFaucetTick, autoFaucetState.intervalMinutes * 60 * 1000);
+  }
+}
+
 async function runAutoFaucetTick() {
   if (!autoFaucetState.enabled || autoFaucetBusy || activeJob.running) return;
   autoFaucetBusy = true;
   try {
     const id = ensureIdentity();
     appendJobLog('[Auto-Faucet] Đang kiểm tra điều kiện claim Faucet...');
-    const out = await checkAndAutoClaim(id, { getApi: getSharedApi });
+    const out = await runWithConsoleCapture(() => checkAndAutoClaim(id, { getApi: getSharedApi }));
     autoFaucetState.lastCheckAt = new Date().toISOString();
     autoFaucetState.lastAction = out.action;
     autoFaucetState.lastMessage = out.message;
     appendJobLog(`[Auto-Faucet] ${out.action}: ${out.message}`);
+
+    const cooldownUntil = out.cooldownUntil || out.result?.api?.cooldownUntil || null;
+    if (cooldownUntil) {
+      const remMs = new Date(cooldownUntil).getTime() - Date.now();
+      if (remMs > 0) {
+        scheduleAutoFaucetNext(remMs);
+        appendJobLog(`[Auto-Faucet] Đã hẹn tự thử lại sau ${Math.ceil(remMs / 60000)} phút (đúng lúc hết limit 24h).`);
+      }
+    }
   } catch (e) {
     autoFaucetState.lastCheckAt = new Date().toISOString();
     autoFaucetState.lastAction = 'error';
@@ -121,6 +170,7 @@ function setAutoFaucet(enabled, intervalMinutes = 3) {
   autoFaucetState.enabled = Boolean(enabled);
   autoFaucetState.intervalMinutes = mins;
   if (autoFaucetTimer) { clearInterval(autoFaucetTimer); autoFaucetTimer = null; }
+  if (autoFaucetCooldownTimer) { clearTimeout(autoFaucetCooldownTimer); autoFaucetCooldownTimer = null; }
   if (autoFaucetState.enabled) {
     autoFaucetState.lastMessage = `Đang theo dõi Faucet (mỗi ${mins} phút)...`;
     appendJobLog(`[Auto-Faucet] Đã BẬT (chu kỳ ${mins} phút).`);
@@ -389,19 +439,30 @@ function normalizeClaimEntry(entry) {
   if (!reasonText) {
     if (success) reasonText = 'Đã gửi yêu cầu / cấp token thành công';
     else if (raw.includes('429')) reasonText = 'Bị giới hạn cooldown 24h hoặc limit IP (HTTP 429)';
-    else if (raw.includes('503')) reasonText = 'Faucet tạm hết pool / low_balance (HTTP 503)';
-    else if (raw.includes('401')) reasonText = 'Lỗi chữ ký xác thực ví (HTTP 401)';
-    else if (raw.includes('404')) reasonText = 'Route API không tồn tại (HTTP 404)';
-    else if (raw.includes('net')) reasonText = 'Lỗi kết nối mạng tới Faucet';
     else reasonText = raw || 'Không xác định';
   }
-  if (entry.retryAfter) reasonText += ` · Chờ ${Math.ceil(entry.retryAfter / 60)} phút`;
+  if (entry.cooldownUntil) {
+    const cuMs = new Date(entry.cooldownUntil).getTime();
+    const remMs = cuMs - Date.now();
+    if (remMs > 0) {
+      const mins = Math.ceil(remMs / 60000);
+      const hrs = Math.floor(mins / 60);
+      const remM = mins % 60;
+      const remStr = hrs > 0 ? `${hrs} giờ ${remM} phút` : `${mins} phút`;
+      reasonText = `Limit 24h: còn ${remStr} (đến ${new Date(cuMs).toLocaleString('vi-VN')})`;
+    } else {
+      reasonText = `Đã hết limit 24h (lúc ${new Date(cuMs).toLocaleString('vi-VN')})`;
+    }
+  } else if (entry.retryAfter) {
+    reasonText += ` · Chờ ${Math.ceil(entry.retryAfter / 60)} phút`;
+  }
   return {
     timestamp: entry.timestamp,
     firstTimestamp: entry.firstTimestamp || null,
     repeatCount: entry.repeatCount || 1,
+    cooldownUntil: entry.cooldownUntil || null,
     success,
-    statusLabel: success ? 'Faucet thành công' : 'Faucet thất bại',
+    statusLabel: success ? 'Faucet thành công' : 'Limit 24h',
     reasonText,
     technocore: entry.technocore === 'recorded' ? 'Đã ghi nhận' : (entry.technocore || '-')
   };
@@ -594,7 +655,9 @@ async function getFullState() {
     },
     history: {
       inferences: mergedInferences,
-      claims: [...localClaims].reverse().map(normalizeClaimEntry)
+      claims: [...localClaims]
+        .sort((a, b) => (Date.parse(b.timestamp || 0) || 0) - (Date.parse(a.timestamp || 0) || 0))
+        .map(normalizeClaimEntry)
     },
     autoFaucet: autoFaucetState,
     autoFarm: autoFarmState,

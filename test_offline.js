@@ -131,25 +131,26 @@ const { mapGatewayErrorStatus, promptFor, cleanReply, parseMinimumEscrow, summar
   }, now);
   assert(scoreMiner(fsHealthy) > scoreMiner(fsBad));
 
-  // 15. Gộp & giới hạn lịch sử faucet (tránh phình log khi lặp lỗi giống nhau)
+  // 15. Lịch sử faucet chỉ giữ lại lần thành công và bị limit 24h (bỏ qua 503/403 tạm thời)
   const histFile = path.join(path.dirname(tmp), 'claim_history_test.json');
-  for (let i = 0; i < 5; i++) {
-    appendHistory({ ss58: id.ss58Address, agentApi: 'failed:503', reasonCode: 'low_balance', reason: 'Faucet đang low_balance' }, histFile, 3);
-  }
-  appendHistory({ ss58: id.ss58Address, agentApi: 'paid_or_accepted', reason: 'Cấp thành công' }, histFile, 3);
-  appendHistory({ ss58: id.ss58Address, agentApi: 'failed:429', reasonCode: 'ip_cooldown', reason: 'Cooldown' }, histFile, 3);
-  appendHistory({ ss58: id.ss58Address, agentApi: 'paid_or_accepted', reason: 'Cấp thành công 2' }, histFile, 3);
+  const futureCooldown = new Date(Date.now() + 23 * 3600 * 1000).toISOString();
+  appendHistory({ ss58: id.ss58Address, agentApi: 'failed:503', statusCode: 503, reasonCode: 'low_balance', reason: 'Faucet đang low_balance' }, histFile, 10);
+  appendHistory({ ss58: id.ss58Address, agentApi: 'failed:403', statusCode: 403, reason: 'Cloudflare' }, histFile, 10);
+  appendHistory({ ss58: id.ss58Address, agentApi: 'paid_or_accepted', reason: 'Cấp thành công' }, histFile, 10);
+  appendHistory({ ss58: id.ss58Address, agentApi: 'failed:429', statusCode: 429, reasonCode: 'ip_cooldown', cooldownUntil: futureCooldown, reason: 'Cooldown 24h' }, histFile, 10);
   const hSaved = JSON.parse(fs.readFileSync(histFile, 'utf8'));
-  assert.strictEqual(hSaved.length, 3);
+  assert.strictEqual(hSaved.length, 2);
   assert.strictEqual(hSaved[0].agentApi, 'paid_or_accepted');
+  assert.strictEqual(hSaved[1].statusCode, 429);
   const compacted = compactHistory([
-    { timestamp: '2026-12-06T01:00:00Z', ss58: 'a', agentApi: 'failed:503', reasonCode: 'low_balance', reason: 'busy' },
-    { timestamp: '2026-12-06T01:01:00Z', ss58: 'a', agentApi: 'failed:503', reasonCode: 'low_balance', reason: 'busy' },
-    { timestamp: '2026-12-06T01:02:00Z', ss58: 'a', agentApi: 'failed:503', reasonCode: 'low_balance', reason: 'busy' }
+    { timestamp: '2026-12-06T01:00:00Z', ss58: 'a', agentApi: 'failed:503', statusCode: 503, reason: 'busy' },
+    { timestamp: '2026-12-06T01:01:00Z', ss58: 'a', agentApi: 'failed:429', statusCode: 429, cooldownUntil: futureCooldown, reason: 'limit 1', firstTimestamp: '2026-12-06T00:00:00Z', repeatCount: 12 },
+    { timestamp: '2026-12-06T09:02:00Z', ss58: 'a', agentApi: 'failed:429', statusCode: 429, cooldownUntil: futureCooldown, reason: 'limit 2' }
   ]);
   assert.strictEqual(compacted.length, 1);
-  assert.strictEqual(compacted[0].repeatCount, 3);
-  assert.strictEqual(compacted[0].firstTimestamp, '2026-12-06T01:00:00Z');
+  assert.strictEqual(compacted[0].reason, 'limit 2');
+  assert.strictEqual(compacted[0].repeatCount, undefined);
+  assert.strictEqual(compacted[0].firstTimestamp, undefined);
   fs.unlinkSync(histFile);
 
   console.log('TẤT CẢ KIỂM THỬ OFFLINE ĐỀU ĐẠT');

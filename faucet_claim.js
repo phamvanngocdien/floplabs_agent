@@ -225,36 +225,43 @@ async function claimViaTechnocoreFaucetRoom(identity) {
   }
 }
 
-function isSameFailureStreak(prev, next) {
-  if (!prev || !next) return false;
-  const prevOk = prev.agentApi === 'paid_or_accepted' || prev.agentApi === 'success';
-  const nextOk = next.agentApi === 'paid_or_accepted' || next.agentApi === 'success';
-  if (prevOk || nextOk) return false;
-  return (
-    prev.ss58 === next.ss58 &&
-    prev.agentApi === next.agentApi &&
-    (prev.reasonCode || '') === (next.reasonCode || '') &&
-    (prev.reason || '') === (next.reason || '')
-  );
+function shouldPersistClaimHistory(item) {
+  if (!item || typeof item !== 'object') return false;
+  const raw = String(item.agentApi || '');
+  if (raw === 'paid_or_accepted' || raw === 'success') return true;
+  return item.statusCode === 429 && Boolean(item.cooldownUntil);
+}
+
+function dayKeyOf(ts) {
+  const d = new Date(ts || Date.now());
+  return Number.isNaN(d.getTime()) ? '' : d.toLocaleDateString('en-CA');
 }
 
 function compactHistory(history, maxEntries = MAX_HISTORY_ENTRIES) {
   if (!Array.isArray(history)) return [];
   const out = [];
+  const limitByDay = new Map();
   for (const raw of history) {
-    if (!raw || typeof raw !== 'object') continue;
+    if (!shouldPersistClaimHistory(raw)) continue;
+    const isSuccess = raw.agentApi === 'paid_or_accepted' || raw.agentApi === 'success';
+    if (isSuccess) {
+      out.push({ ...raw });
+      continue;
+    }
+    // Limit 24h: chỉ giữ 1 bản ghi mới nhất cho mỗi ngày (không gộp ×N hay Từ HH:MM)
     const item = { ...raw };
-    const last = out[out.length - 1];
-    if (isSameFailureStreak(last, item)) {
-      last.firstTimestamp = last.firstTimestamp || last.timestamp;
-      last.timestamp = item.timestamp || last.timestamp;
-      last.repeatCount = (last.repeatCount || 1) + (item.repeatCount || 1);
-      if (item.cooldownUntil) last.cooldownUntil = item.cooldownUntil;
-      if (item.retryAfter != null) last.retryAfter = item.retryAfter;
+    delete item.firstTimestamp;
+    delete item.repeatCount;
+    const key = `${item.ss58 || ''}|${dayKeyOf(item.timestamp)}`;
+    const prevIdx = limitByDay.get(key);
+    if (prevIdx !== undefined) {
+      out[prevIdx] = item;
     } else {
+      limitByDay.set(key, out.length);
       out.push(item);
     }
   }
+  out.sort((a, b) => (Date.parse(a.timestamp || 0) || 0) - (Date.parse(b.timestamp || 0) || 0));
   return out.length > maxEntries ? out.slice(-maxEntries) : out;
 }
 
@@ -263,9 +270,13 @@ function appendHistory(entry, historyPath = HISTORY_FILE, maxEntries = MAX_HISTO
   try { history = JSON.parse(fs.readFileSync(historyPath, 'utf8')); } catch {}
   const now = new Date().toISOString();
   const nextEntry = { timestamp: now, ...entry };
-  history = compactHistory([...(Array.isArray(history) ? history : []), nextEntry], maxEntries);
-  fs.writeFileSync(historyPath, JSON.stringify(history, null, 2), 'utf8');
-  return history;
+  const base = Array.isArray(history) ? history : [];
+  const compacted = compactHistory(
+    shouldPersistClaimHistory(nextEntry) ? [...base, nextEntry] : base,
+    maxEntries
+  );
+  fs.writeFileSync(historyPath, JSON.stringify(compacted, null, 2), 'utf8');
+  return compacted;
 }
 
 async function claimAll(identity = loadIdentity(), { force = false, useTechnocore = config.faucet.useTechnocore, nonce } = {}) {
@@ -341,8 +352,17 @@ async function claimWithRetry(identity = loadIdentity(), { maxAttempts = FAUCET_
 async function checkAndAutoClaim(identity = loadIdentity(), { getApi } = {}) {
   const cu = getActiveCooldown();
   if (cu) {
-    const mins = Math.max(1, Math.ceil((new Date(cu).getTime() - Date.now()) / 60000));
-    return { action: 'skipped_cooldown', message: `Đang cooldown (còn ~${mins} phút tới ${new Date(cu).toLocaleTimeString('vi-VN')})` };
+    const remMs = Math.max(0, new Date(cu).getTime() - Date.now());
+    const mins = Math.max(1, Math.ceil(remMs / 60000));
+    const hrs = Math.floor(mins / 60);
+    const remMins = mins % 60;
+    const remStr = hrs > 0 ? `${hrs} giờ ${remMins} phút` : `${mins} phút`;
+    return {
+      action: 'skipped_cooldown',
+      cooldownUntil: cu,
+      remainingMs: remMs,
+      message: `Limit 24h: còn ${remStr} (đến ${new Date(cu).toLocaleString('vi-VN')})`
+    };
   }
 
   const limits = await getFaucetLimits();
@@ -421,5 +441,6 @@ module.exports = {
   getFaucetLimits,
   appendHistory,
   compactHistory,
+  shouldPersistClaimHistory,
   MAX_HISTORY_ENTRIES
 };
