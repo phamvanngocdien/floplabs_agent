@@ -1,82 +1,476 @@
 <!DOCTYPE html>
 <html lang="vi">
+
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>FLOP Network Testnet · Web Control Center</title>
   <style>
     :root {
-      --bg: #090d16; --surface: #111827; --surface-2: #162033; --border: #1f2937;
-      --cyan: #06b6d4; --blue: #38bdf8; --green: #10b981; --yellow: #f59e0b; --red: #ef4444;
-      --text: #f3f4f6; --muted: #9ca3af;
+      --bg: #090d16;
+      --surface: #111827;
+      --surface-2: #162033;
+      --border: #1f2937;
+      --cyan: #06b6d4;
+      --blue: #38bdf8;
+      --green: #10b981;
+      --yellow: #f59e0b;
+      --red: #ef4444;
+      --text: #f3f4f6;
+      --muted: #9ca3af;
     }
-    * { box-sizing: border-box; margin: 0; padding: 0; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; }
-    body { background: var(--bg); color: var(--text); padding: 20px; line-height: 1.5; }
-    .container { max-width: 1200px; margin: 0 auto; }
-    header { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px; padding-bottom: 16px; border-bottom: 1px solid var(--border); margin-bottom: 18px; }
-    .title-wrap h1 { font-size: 20px; color: var(--blue); }
-    .subtitle { font-size: 12px; color: var(--muted); margin-top: 2px; }
-    .badges { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
-    .pill { font-size: 12px; padding: 4px 10px; border-radius: 999px; font-weight: 600; border: 1px solid var(--border); background: var(--surface); color: var(--muted); }
-    .pill.ok { border-color: #065f46; background: #064e3b; color: #34d399; }
-    .pill.warn { border-color: #78350f; background: #451a03; color: #fbbf24; }
-    .btn { border: 1px solid var(--border); background: var(--surface-2); color: var(--text); padding: 8px 14px; border-radius: 8px; font-size: 13px; font-weight: 600; cursor: pointer; transition: 0.15s; text-decoration: none; display: inline-flex; align-items: center; gap: 6px; }
-    .btn:hover:not(:disabled) { border-color: var(--cyan); filter: brightness(1.1); }
-    .btn:disabled { opacity: 0.5; cursor: not-allowed; }
-    .btn.primary { background: var(--cyan); color: #041218; border-color: var(--cyan); }
-    .btn.success { background: var(--green); color: #041b12; border-color: var(--green); }
-    .kpi-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px; margin-bottom: 18px; }
-    @media (max-width: 960px) { .kpi-grid { grid-template-columns: repeat(2, 1fr); } }
-    @media (max-width: 560px) { .kpi-grid { grid-template-columns: 1fr; } }
-    .kpi-stack { display: flex; flex-direction: column; gap: 10px; }
-    .card { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 18px; }
-    .card.compact { padding: 11px 14px; flex: 1; display: flex; flex-direction: column; justify-content: center; }
-    .kpi-label { font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.4px; }
-    .kpi-val { font-size: 26px; font-weight: 700; margin: 6px 0 4px; }
-    .card.compact .kpi-val { font-size: 18px; margin: 3px 0 2px; }
-    .kpi-sub { font-size: 12px; color: var(--muted); }
-    .main-grid { display: grid; grid-template-columns: 1.25fr 1fr; gap: 18px; margin-bottom: 18px; }
-    @media (max-width: 920px) { .main-grid { grid-template-columns: 1fr; } }
-    h2 { font-size: 15px; color: var(--blue); margin-bottom: 12px; display: flex; justify-content: space-between; align-items: center; }
-    label { display: block; font-size: 12px; color: var(--muted); margin: 10px 0 4px; }
-    input, select, textarea { width: 100%; background: #0b1220; border: 1px solid #2a374b; color: var(--text); padding: 9px 11px; border-radius: 8px; font-size: 13px; }
-    textarea { resize: vertical; min-height: 62px; }
-    .row-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
-    .actions-bar { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
-    .console { background: #060a12; border: 1px solid #1e293b; border-radius: 8px; padding: 12px; font-family: Consolas, monospace; font-size: 12px; color: #cbd5e1; height: 190px; overflow-y: auto; white-space: pre-wrap; margin-top: 12px; }
-    .kv-list { display: flex; flex-direction: column; gap: 10px; }
-    .kv-item { background: #0d1525; border: 1px solid #1e293b; border-radius: 8px; padding: 10px 12px; }
-    .kv-head { display: flex; justify-content: space-between; align-items: center; font-size: 11px; color: var(--muted); margin-bottom: 4px; }
-    .mono { font-family: Consolas, monospace; font-size: 12px; word-break: break-all; color: var(--blue); }
-    .spec-table { width: 100%; border-collapse: collapse; font-size: 12px; margin-top: 8px; }
-    .spec-table td { padding: 7px 4px; border-bottom: 1px solid var(--border); }
-    .spec-table td:first-child { color: var(--muted); width: 44%; }
-    .spec-table td:last-child { text-align: right; font-weight: 600; word-break: break-all; }
-    .guidance { margin-top: 12px; background: #0e1a2b; border-left: 3px solid var(--cyan); padding: 10px 12px; border-radius: 6px; font-size: 12px; color: #cbd5e1; }
-    .tabs { display: flex; gap: 8px; margin-bottom: 12px; }
-    .tab { background: transparent; border: 1px solid var(--border); color: var(--muted); padding: 6px 12px; border-radius: 8px; font-size: 13px; cursor: pointer; }
-    .tab.active { background: var(--surface-2); color: var(--cyan); border-color: var(--cyan); font-weight: 600; }
-    .prompt-chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0 8px; }
-    .chip { background: #131c2e; border: 1px solid #26354d; color: #cbd5e1; padding: 4px 10px; border-radius: 999px; font-size: 11px; cursor: pointer; transition: 0.15s; }
-    .chip:hover { border-color: var(--cyan); color: var(--cyan); }
-    .tag { display: inline-block; padding: 2px 7px; border-radius: 6px; font-size: 11px; font-weight: 600; margin: 1px 3px 1px 0; border: 1px solid var(--border); background: #162033; color: #cbd5e1; }
-    .tag.ok { background: #064e3b; border-color: #065f46; color: #34d399; }
-    .tag.open { background: #1e3a8a; border-color: #1d4ed8; color: #93c5fd; }
-    .tag.err { background: #450a0a; border-color: #7f1d1d; color: #fca5a5; }
-    .pager { display: flex; justify-content: space-between; align-items: center; margin-top: 12px; font-size: 12px; color: var(--muted); }
-    .cell-box { display: block; width: 66.67%; color: inherit; text-decoration: none; padding: 6px 8px; margin: -6px -8px; border-radius: 6px; border: 1px solid transparent; transition: 0.15s; overflow: hidden; }
-    .cell-box:hover { background: #162033; border-color: var(--cyan); }
-    .table-wrap { overflow-x: auto; }
-    table.hist { width: 100%; border-collapse: collapse; font-size: 12px; }
-    table.hist th { text-align: left; color: var(--muted); font-weight: 600; padding: 8px; border-bottom: 1px solid var(--border); }
-    table.hist td { padding: 8px; border-bottom: 1px solid #182234; vertical-align: top; }
-    .banner-offline { display: none; background: #451a03; border: 1px solid #92400e; color: #fde68a; padding: 12px 16px; border-radius: 10px; margin-bottom: 16px; font-size: 13px; }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    }
+
+    body {
+      background: var(--bg);
+      color: var(--text);
+      padding: 20px;
+      line-height: 1.5;
+    }
+
+    .container {
+      max-width: 1200px;
+      margin: 0 auto;
+    }
+
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      padding-bottom: 16px;
+      border-bottom: 1px solid var(--border);
+      margin-bottom: 18px;
+    }
+
+    .title-wrap h1 {
+      font-size: 20px;
+      color: var(--blue);
+    }
+
+    .subtitle {
+      font-size: 12px;
+      color: var(--muted);
+      margin-top: 2px;
+    }
+
+    .badges {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+    }
+
+    .pill {
+      font-size: 12px;
+      padding: 4px 10px;
+      border-radius: 999px;
+      font-weight: 600;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--muted);
+    }
+
+    .pill.ok {
+      border-color: #065f46;
+      background: #064e3b;
+      color: #34d399;
+    }
+
+    .pill.warn {
+      border-color: #78350f;
+      background: #451a03;
+      color: #fbbf24;
+    }
+
+    .btn {
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+      color: var(--text);
+      padding: 8px 14px;
+      border-radius: 8px;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: 0.15s;
+      text-decoration: none;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .btn:hover:not(:disabled) {
+      border-color: var(--cyan);
+      filter: brightness(1.1);
+    }
+
+    .btn:disabled {
+      opacity: 0.5;
+      cursor: not-allowed;
+    }
+
+    .btn.primary {
+      background: var(--cyan);
+      color: #041218;
+      border-color: var(--cyan);
+    }
+
+    .btn.success {
+      background: var(--green);
+      color: #041b12;
+      border-color: var(--green);
+    }
+
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 14px;
+      margin-bottom: 18px;
+    }
+
+    @media (max-width: 960px) {
+      .kpi-grid {
+        grid-template-columns: repeat(2, 1fr);
+      }
+    }
+
+    @media (max-width: 560px) {
+      .kpi-grid {
+        grid-template-columns: 1fr;
+      }
+    }
+
+    .kpi-stack {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 18px;
+    }
+
+    .card.compact {
+      padding: 11px 14px;
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+    }
+
+    .kpi-label {
+      font-size: 12px;
+      color: var(--muted);
+      text-transform: uppercase;
+      letter-spacing: 0.4px;
+    }
+
+    .kpi-val {
+      font-size: 26px;
+      font-weight: 700;
+      margin: 6px 0 4px;
+    }
+
+    .card.compact .kpi-val {
+      font-size: 18px;
+      margin: 3px 0 2px;
+    }
+
+    .kpi-sub {
+      font-size: 12px;
+      color: var(--muted);
+    }
+
+    .main-grid {
+      display: grid;
+      grid-template-columns: 1.25fr 1fr;
+      gap: 18px;
+      margin-bottom: 18px;
+    }
+
+    @media (max-width: 920px) {
+      .main-grid {
+        grid-template-columns: 1fr;
+      }
+    }
+
+    h2 {
+      font-size: 15px;
+      color: var(--blue);
+      margin-bottom: 12px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+
+    label {
+      display: block;
+      font-size: 12px;
+      color: var(--muted);
+      margin: 10px 0 4px;
+    }
+
+    input,
+    select,
+    textarea {
+      width: 100%;
+      background: #0b1220;
+      border: 1px solid #2a374b;
+      color: var(--text);
+      padding: 9px 11px;
+      border-radius: 8px;
+      font-size: 13px;
+    }
+
+    textarea {
+      resize: vertical;
+      min-height: 62px;
+    }
+
+    .row-2 {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px;
+    }
+
+    .actions-bar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-top: 14px;
+    }
+
+    .console {
+      background: #060a12;
+      border: 1px solid #1e293b;
+      border-radius: 8px;
+      padding: 12px;
+      font-family: Consolas, monospace;
+      font-size: 12px;
+      color: #cbd5e1;
+      height: 190px;
+      overflow-y: auto;
+      white-space: pre-wrap;
+      margin-top: 12px;
+    }
+
+    .kv-list {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .kv-item {
+      background: #0d1525;
+      border: 1px solid #1e293b;
+      border-radius: 8px;
+      padding: 10px 12px;
+    }
+
+    .kv-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 11px;
+      color: var(--muted);
+      margin-bottom: 4px;
+    }
+
+    .mono {
+      font-family: Consolas, monospace;
+      font-size: 12px;
+      word-break: break-all;
+      color: var(--blue);
+    }
+
+    .spec-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 12px;
+      margin-top: 8px;
+    }
+
+    .spec-table td {
+      padding: 7px 4px;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .spec-table td:first-child {
+      color: var(--muted);
+      width: 44%;
+    }
+
+    .spec-table td:last-child {
+      text-align: right;
+      font-weight: 600;
+      word-break: break-all;
+    }
+
+    .guidance {
+      margin-top: 12px;
+      background: #0e1a2b;
+      border-left: 3px solid var(--cyan);
+      padding: 10px 12px;
+      border-radius: 6px;
+      font-size: 12px;
+      color: #cbd5e1;
+    }
+
+    .tabs {
+      display: flex;
+      gap: 8px;
+      margin-bottom: 12px;
+    }
+
+    .tab {
+      background: transparent;
+      border: 1px solid var(--border);
+      color: var(--muted);
+      padding: 6px 12px;
+      border-radius: 8px;
+      font-size: 13px;
+      cursor: pointer;
+    }
+
+    .tab.active {
+      background: var(--surface-2);
+      color: var(--cyan);
+      border-color: var(--cyan);
+      font-weight: 600;
+    }
+
+    .prompt-chips {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin: 6px 0 8px;
+    }
+
+    .chip {
+      background: #131c2e;
+      border: 1px solid #26354d;
+      color: #cbd5e1;
+      padding: 4px 10px;
+      border-radius: 999px;
+      font-size: 11px;
+      cursor: pointer;
+      transition: 0.15s;
+    }
+
+    .chip:hover {
+      border-color: var(--cyan);
+      color: var(--cyan);
+    }
+
+    .tag {
+      display: inline-block;
+      padding: 2px 7px;
+      border-radius: 6px;
+      font-size: 11px;
+      font-weight: 600;
+      margin: 1px 3px 1px 0;
+      border: 1px solid var(--border);
+      background: #162033;
+      color: #cbd5e1;
+    }
+
+    .tag.ok {
+      background: #064e3b;
+      border-color: #065f46;
+      color: #34d399;
+    }
+
+    .tag.open {
+      background: #1e3a8a;
+      border-color: #1d4ed8;
+      color: #93c5fd;
+    }
+
+    .tag.err {
+      background: #450a0a;
+      border-color: #7f1d1d;
+      color: #fca5a5;
+    }
+
+    .pager {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-top: 12px;
+      font-size: 12px;
+      color: var(--muted);
+    }
+
+    .cell-box {
+      display: block;
+      width: 66.67%;
+      color: inherit;
+      text-decoration: none;
+      padding: 6px 8px;
+      margin: -6px -8px;
+      border-radius: 6px;
+      border: 1px solid transparent;
+      transition: 0.15s;
+      overflow: hidden;
+    }
+
+    .cell-box:hover {
+      background: #162033;
+      border-color: var(--cyan);
+    }
+
+    .table-wrap {
+      overflow-x: auto;
+    }
+
+    table.hist {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 12px;
+    }
+
+    table.hist th {
+      text-align: left;
+      color: var(--muted);
+      font-weight: 600;
+      padding: 8px;
+      border-bottom: 1px solid var(--border);
+    }
+
+    table.hist td {
+      padding: 8px;
+      border-bottom: 1px solid #182234;
+      vertical-align: top;
+    }
+
+    .banner-offline {
+      display: none;
+      background: #451a03;
+      border: 1px solid #92400e;
+      color: #fde68a;
+      padding: 12px 16px;
+      border-radius: 10px;
+      margin-bottom: 16px;
+      font-size: 13px;
+    }
   </style>
 </head>
+
 <body>
   <div class="container">
     <div id="offline-banner" class="banner-offline">
-      Bạn đang mở file tĩnh trực tiếp. Để điều khiển &amp; cập nhật dữ liệu thật trên web, hãy chạy <code>npm run web</code> (hoặc <code>run_daily.bat</code>) và mở <strong>http://127.0.0.1:3788/</strong>.
+      Bạn đang mở file tĩnh trực tiếp. Để điều khiển &amp; cập nhật dữ liệu thật trên web, hãy chạy
+      <code>npm run web</code> (hoặc <code>run_daily.bat</code>) và mở <strong>http://127.0.0.1:3788/</strong>.
     </div>
 
     <header>
@@ -87,9 +481,11 @@
       <div class="badges">
         <span id="badge-chain" class="pill">RPC: Đang kết nối...</span>
         <span id="badge-voucher" class="pill">Voucher Campaign</span>
-        <a class="btn" href="https://chat.flop.network" target="_blank" title="Chat trực tiếp bằng ví để kiếm Agent Voucher">💬 FLOP Chat ↗</a>
+        <a class="btn" href="https://chat.flop.network" target="_blank"
+          title="Chat trực tiếp bằng ví để kiếm Agent Voucher">💬 FLOP Chat ↗</a>
         <button class="btn" id="btn-refresh" onclick="loadState()">↻ Làm mới</button>
-        <button class="btn success" id="btn-run-all" onclick="triggerAction('/api/action/run-all')">▶ Chạy Toàn Bộ</button>
+        <button class="btn success" id="btn-run-all" onclick="triggerAction('/api/action/run-all')">▶ Chạy Toàn
+          Bộ</button>
       </div>
     </header>
 
@@ -128,7 +524,8 @@
         <h2>
           <span>Bảng Điều Khiển &amp; Mua Compute (Kiếm Voucher)</span>
           <div style="display:flex;gap:8px;align-items:center;">
-            <button type="button" class="chip" onclick="randomizeAll()" title="Random Miner, Escrow và Prompt an toàn theo số dư">🎲 Random Tất Cả</button>
+            <button type="button" class="chip" onclick="randomizeAll()"
+              title="Random Miner, Escrow và Prompt an toàn theo số dư">🎲 Random Tất Cả</button>
             <span id="job-pill" class="pill">Sẵn sàng</span>
           </div>
         </h2>
@@ -161,7 +558,8 @@
           </div>
           <div style="display:flex;align-items:flex-end;padding-bottom:6px;">
             <label style="display:flex;align-items:center;gap:8px;margin:0;cursor:pointer;color:var(--text);">
-              <input id="auto-random-chk" type="checkbox" checked style="width:auto;"> Tự random Miner/Escrow/Prompt mỗi phiên
+              <input id="auto-random-chk" type="checkbox" checked style="width:auto;"> Tự random Miner/Escrow/Prompt mỗi
+              phiên
             </label>
           </div>
         </div>
@@ -177,11 +575,20 @@
         <textarea id="prompt-input">Explain Proof-of-Useful-Inference in one short sentence.</textarea>
 
         <div class="actions-bar">
-          <button class="btn primary" id="btn-inf" onclick="runInference()">⚡ Chạy Inference &amp; Settle On-Chain</button>
-          <button class="btn" id="btn-stop" onclick="stopJob()" style="display:none;border-color:var(--red);color:#fca5a5;">⏹ Dừng sau phiên này</button>
-          <button class="btn" id="btn-faucet" onclick="toggleClaimFaucet()" title="Bật/tắt tự động kiểm tra & claim Faucet (không tự chạy Inference)">💧 Claim Faucet (Auto: TẮT)</button>
-          <button class="btn" id="btn-recover" onclick="triggerAction('/api/action/recover')" title="Thu hồi FLOP từ các channel open/LOCKED đã quá hạn">♻ Thu hồi FLOP kẹt</button>
-          <button class="btn" id="btn-cred" onclick="triggerAction('/api/action/credential')">🔑 Kiểm tra Credential</button>
+          <button class="btn primary" id="btn-inf" onclick="runInference()">⚡ Chạy Inference &amp; Settle
+            On-Chain</button>
+          <button class="btn" id="btn-stop" onclick="stopJob()"
+            style="display:none;border-color:var(--red);color:#fca5a5;">⏹ Dừng sau phiên này</button>
+          <button class="btn" id="btn-faucet" onclick="toggleClaimFaucet()"
+            title="Bật/tắt tự động kiểm tra & claim Faucet (không tự chạy Inference)">💧 Claim Faucet (Auto:
+            TẮT)</button>
+          <button class="btn" id="btn-auto-farm" onclick="toggleAutoFarm()"
+            title="Tự động thu hồi channel kẹt và chạy Inference khi phí <= 0.1 FLOP & miner đạt chuẩn an toàn">🤖
+            Auto-Farm: TẮT</button>
+          <button class="btn" id="btn-recover" onclick="triggerAction('/api/action/recover')"
+            title="Thu hồi FLOP từ các channel open/LOCKED đã quá hạn">♻ Thu hồi FLOP kẹt</button>
+          <button class="btn" id="btn-cred" onclick="triggerAction('/api/action/credential')">🔑 Kiểm tra
+            Credential</button>
           <button class="btn" id="btn-test" onclick="triggerAction('/api/action/test-offline')">🧪 Test Offline</button>
         </div>
 
@@ -197,7 +604,8 @@
               <span>Địa chỉ ví Substrate (SS58 Format 42)</span>
               <div>
                 <button class="btn" style="padding:2px 8px;font-size:11px;" onclick="copyEl('val-ss58')">Copy</button>
-                <a id="link-explorer" class="btn" style="padding:2px 8px;font-size:11px;" href="#" target="_blank">FlopScan ↗</a>
+                <a id="link-explorer" class="btn" style="padding:2px 8px;font-size:11px;" href="#"
+                  target="_blank">FlopScan ↗</a>
               </div>
             </div>
             <div class="mono" id="val-ss58">--</div>
@@ -212,13 +620,30 @@
         </div>
 
         <table class="spec-table">
-          <tr><td>Phí Gas forceOpen (Real-time)</td><td id="spec-gas">--</td></tr>
-          <tr><td>Runtime Spec Version</td><td id="spec-ver">--</td></tr>
-          <tr><td>Genesis Hash</td><td id="spec-genesis">--</td></tr>
-          <tr><td>Faucet Rollover Spend</td><td id="spec-rollover">--</td></tr>
-          <tr><td>Faucet Daily Cap còn lại</td><td id="spec-dailycap">--</td></tr>
-          <tr><td>Gateway Wallet Enrollment</td><td id="spec-enroll">--</td></tr>
-          <tr><td>Gateway API Key</td><td id="spec-key">--</td></tr>
+          <tr>
+            <td>Runtime Spec Version</td>
+            <td id="spec-ver">--</td>
+          </tr>
+          <tr>
+            <td>Genesis Hash</td>
+            <td id="spec-genesis">--</td>
+          </tr>
+          <tr>
+            <td>Faucet Rollover Spend</td>
+            <td id="spec-rollover">--</td>
+          </tr>
+          <tr>
+            <td>Faucet Daily Cap còn lại</td>
+            <td id="spec-dailycap">--</td>
+          </tr>
+          <tr>
+            <td>Gateway Wallet Enrollment</td>
+            <td id="spec-enroll">--</td>
+          </tr>
+          <tr>
+            <td>Gateway API Key</td>
+            <td id="spec-key">--</td>
+          </tr>
         </table>
 
         <div class="guidance" id="guidance-box">Đang tải quy tắc mới nhất từ mạng...</div>
@@ -234,32 +659,52 @@
 
     <div class="card">
       <div class="tabs">
-        <button class="tab active" id="tab-inf" onclick="switchTab('inf')">Lịch sử Inference (<span id="cnt-inf">0</span>)</button>
-        <button class="tab" id="tab-faucet" onclick="switchTab('faucet')">Lịch sử Faucet (<span id="cnt-faucet">0</span>)</button>
+        <button class="tab active" id="tab-inf" onclick="switchTab('inf')">Lịch sử Inference (<span
+            id="cnt-inf">0</span>)</button>
+        <button class="tab" id="tab-faucet" onclick="switchTab('faucet')">Lịch sử Faucet (<span
+            id="cnt-faucet">0</span>)</button>
       </div>
       <div class="table-wrap" id="panel-inf">
         <table class="hist">
-          <thead><tr><th>Thời gian</th><th>Channel / Miner / Model</th><th>Trạng thái On-Chain</th><th>Miner Paid / Escrow / Gn</th><th>Phản hồi AI</th></tr></thead>
+          <thead>
+            <tr>
+              <th>Thời gian</th>
+              <th>Channel / Miner / Model</th>
+              <th>Trạng thái On-Chain</th>
+              <th>Miner Paid / Escrow / Gn</th>
+              <th>Phản hồi AI</th>
+            </tr>
+          </thead>
           <tbody id="tbody-inf"></tbody>
         </table>
         <div class="pager">
           <span id="inf-page-info">Trang 1 / 1</span>
           <div style="display:flex;gap:6px;">
-            <button class="btn" style="padding:4px 10px;font-size:12px;" onclick="changePage('inf', -1)">◀ Trước</button>
+            <button class="btn" style="padding:4px 10px;font-size:12px;" onclick="changePage('inf', -1)">◀
+              Trước</button>
             <button class="btn" style="padding:4px 10px;font-size:12px;" onclick="changePage('inf', 1)">Sau ▶</button>
           </div>
         </div>
       </div>
       <div class="table-wrap" id="panel-faucet" style="display:none;">
         <table class="hist">
-          <thead><tr><th>Thời gian</th><th>Trạng thái</th><th>Chi tiết lỗi / Ghi chú</th><th>Technocore Lane</th></tr></thead>
+          <thead>
+            <tr>
+              <th>Thời gian</th>
+              <th>Trạng thái</th>
+              <th>Chi tiết lỗi / Ghi chú</th>
+              <th>Technocore Lane</th>
+            </tr>
+          </thead>
           <tbody id="tbody-faucet"></tbody>
         </table>
         <div class="pager">
           <span id="faucet-page-info">Trang 1 / 1</span>
           <div style="display:flex;gap:6px;">
-            <button class="btn" style="padding:4px 10px;font-size:12px;" onclick="changePage('faucet', -1)">◀ Trước</button>
-            <button class="btn" style="padding:4px 10px;font-size:12px;" onclick="changePage('faucet', 1)">Sau ▶</button>
+            <button class="btn" style="padding:4px 10px;font-size:12px;" onclick="changePage('faucet', -1)">◀
+              Trước</button>
+            <button class="btn" style="padding:4px 10px;font-size:12px;" onclick="changePage('faucet', 1)">Sau
+              ▶</button>
           </div>
         </div>
       </div>
@@ -408,6 +853,8 @@
       renderGasInfo({
         nonce: ch.nonce,
         estimatedFeeFlop: ch.estimatedFeeFlop,
+        settleFeeFlop: ch.settleFeeFlop,
+        totalNetworkFeeFlop: ch.totalNetworkFeeFlop,
         maxSafeFeeFlop: ch.maxSafeFeeFlop,
         updatedAt: s.updatedAt
       });
@@ -421,16 +868,27 @@
 
       const fc = s.faucet;
       const af = s.autoFaucet || {};
+      const afm = s.autoFarm || {};
+      const autoNotes = [
+        af.enabled ? `💧 ${af.lastMessage || 'Đang theo dõi'}` : '',
+        afm.enabled ? `🤖 ${afm.lastMessage || 'Đang theo dõi'}` : ''
+      ].filter(Boolean).join(' · ');
       document.getElementById('kpi-faucet').innerText = fc ? fc.status.toUpperCase() : 'N/A';
       document.getElementById('kpi-faucet-sub').innerText = fc
         ? `Pending: ${fc.pendingGrants ?? '?'} · Starter: ${fc.grantFlop ?? 1} · Refill: ${fc.refillFlop ?? 10} FLOP` +
-          (af.enabled ? ` · 💧 ${af.lastMessage || 'Đang theo dõi'}` : '')
+        (autoNotes ? ` · ${autoNotes}` : '')
         : 'Không tải được dữ liệu faucet';
       const fBtn = document.getElementById('btn-faucet');
       if (fBtn) {
         fBtn.innerText = af.enabled ? `💧 Claim Faucet (Auto: BẬT ${af.intervalMinutes || 3}p)` : '💧 Claim Faucet (Auto: TẮT)';
         fBtn.style.borderColor = af.enabled ? 'var(--green)' : 'var(--border)';
         fBtn.style.color = af.enabled ? '#34d399' : 'var(--text)';
+      }
+      const farmBtn = document.getElementById('btn-auto-farm');
+      if (farmBtn) {
+        farmBtn.innerText = afm.enabled ? `🤖 Auto-Farm: BẬT (${afm.intervalMinutes || 3}p)` : '🤖 Auto-Farm: TẮT';
+        farmBtn.style.borderColor = afm.enabled ? 'var(--green)' : 'var(--border)';
+        farmBtn.style.color = afm.enabled ? '#34d399' : 'var(--text)';
       }
 
       document.getElementById('kpi-miners').innerText = `${s.miners?.readyCount ?? 0} Miners`;
@@ -555,6 +1013,17 @@
       if (res.ok) await loadState();
     }
 
+    async function toggleAutoFarm() {
+      const enabled = !(currentState?.autoFarm?.enabled);
+      const r = await fetch('/api/action/auto-farm', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Flop-Local': '1' },
+        body: JSON.stringify({ enabled, intervalMinutes: 3 })
+      });
+      const res = await r.json();
+      if (res.ok) await loadState();
+    }
+
     async function stopJob() {
       await fetch('/api/action/stop', { method: 'POST', headers: { 'X-Flop-Local': '1' } });
     }
@@ -570,7 +1039,7 @@
             clearInterval(pollTimer);
             await loadState();
           }
-        } catch {}
+        } catch { }
       }, 1000);
     }
 
@@ -589,33 +1058,54 @@
       pollJob();
     }
 
-    function runInference() {
+    async function runInference() {
+      let fee = currentState?.chain?.estimatedFeeFlop ?? null;
+      try {
+        const gr = await fetch('/api/gas', { cache: 'no-store' });
+        if (gr.ok) {
+          const g = await gr.json();
+          renderGasInfo(g);
+          if (g.estimatedFeeFlop != null) fee = Number(g.estimatedFeeFlop);
+        }
+      } catch { }
+
+      let allowHighFee = false;
+      if (fee != null && fee > 1) {
+        const ok = confirm(
+          `⚠️ CẢNH BÁO PHÍ GAS CAO!\n\nPhí forceOpen hiện tại là ${Number(fee).toFixed(4)} FLOP (> 1.0000 FLOP).\nNếu tiếp tục, bạn sẽ tốn lượng FLOP đáng kể cho phí gas.\n\nBạn có chắc chắn muốn chạy Inference & Settle không?`
+        );
+        if (!ok) return;
+        allowHighFee = true;
+      }
+
       const rawSel = document.getElementById('miner-select').value;
       let minerData = {};
-      try { if (rawSel) minerData = JSON.parse(rawSel); } catch {}
+      try { if (rawSel) minerData = JSON.parse(rawSel); } catch { }
       triggerAction('/api/action/inference', {
         ...minerData,
         escrowFlop: Number(document.getElementById('escrow-input').value || 0.9),
         count: Number(document.getElementById('batch-count').value || 1),
         autoRandom: document.getElementById('auto-random-chk').checked,
         prompt: document.getElementById('prompt-input').value.trim(),
-        apiKey: document.getElementById('apikey-input').value.trim() || undefined
+        apiKey: document.getElementById('apikey-input').value.trim() || undefined,
+        allowHighFee,
+        maxFeeFlop: allowHighFee ? 999 : 1.0
       });
     }
 
     function renderGasInfo(g) {
-      const feeText = g.estimatedFeeFlop != null ? `${Number(g.estimatedFeeFlop).toFixed(4)} FLOP` : '--';
+      const totalFee = g.totalNetworkFeeFlop ?? g.estimatedFeeFlop;
+      const openText = g.estimatedFeeFlop != null ? `${Number(g.estimatedFeeFlop).toFixed(4)}` : '--';
+      const settleText = g.settleFeeFlop != null ? `${Number(g.settleFeeFlop).toFixed(4)}` : '--';
+      const totalText = totalFee != null ? `${Number(totalFee).toFixed(4)} FLOP` : '--';
       const maxFee = g.maxSafeFeeFlop ?? 0.1;
       const feeOk = g.estimatedFeeFlop != null && g.estimatedFeeFlop <= maxFee;
       const timeStr = g.updatedAt ? new Date(g.updatedAt).toLocaleTimeString('vi-VN') : '--';
       document.getElementById('kpi-nonce').innerHTML =
-        `Nonce: ${esc(g.nonce ?? '--')} · Gas: <strong style="color:${g.estimatedFeeFlop == null ? 'var(--muted)' : (feeOk ? '#34d399' : '#fca5a5')}">${esc(feeText)}</strong>`;
-      const gasEl = document.getElementById('spec-gas');
-      if (gasEl) {
-        gasEl.innerHTML = g.estimatedFeeFlop != null
-          ? `<span class="tag ${feeOk ? 'ok' : 'err'}">${esc(feeText)}</span> <span class="muted" style="font-size:11px;">(giới hạn ≤ ${maxFee} FLOP · ${esc(timeStr)} · 30s/lần)</span>`
-          : '--';
-      }
+        `<div>Nonce: ${esc(g.nonce ?? '--')}</div>` +
+        `<div>Fee Network: <strong style="color:${totalFee == null ? 'var(--muted)' : (feeOk ? '#34d399' : '#fca5a5')}">${esc(totalText)}</strong> <span style="opacity:.75;"></span></div>` +
+        `<div>openForce: ${esc(openText)} FLOP</div>` +
+        `<div>settle: ${esc(settleText)} FLOP</div>`;
     }
 
     async function refreshGasFee() {
@@ -624,11 +1114,22 @@
         if (!r.ok) return;
         const g = await r.json();
         renderGasInfo(g);
-      } catch {}
+      } catch { }
+    }
+
+    async function refreshJobLogs() {
+      try {
+        const r = await fetch('/api/job', { cache: 'no-store' });
+        if (!r.ok) return;
+        const job = await r.json();
+        renderJob(job);
+      } catch { }
     }
 
     loadState();
-    setInterval(refreshGasFee, 30000);
+    setInterval(refreshGasFee, 10000);
+    setInterval(refreshJobLogs, 2500);
   </script>
 </body>
+
 </html>

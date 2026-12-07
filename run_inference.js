@@ -126,23 +126,26 @@ function summarizeFlopscan(record, nowMs = Date.now()) {
   if (!record || typeof record !== 'object') return null;
   const twoHoursAgo = nowMs - 2 * 60 * 60 * 1000;
   const thirtyMinAgo = nowMs - 30 * 60 * 1000;
-  const channels = Array.isArray(record.recentChannels) ? record.recentChannels : [];
+  const channels = Array.isArray(record.work?.recentSessions)
+    ? record.work.recentSessions
+    : (Array.isArray(record.recentChannels) ? record.recentChannels : []);
   let paid2h = 0;
   let refunded2h = 0;
-  let inFlight = 0;
+  let inFlight = Number(record.work?.inFlight || 0);
   let stuck30m = 0;
-  let latestPaidMs = 0;
+  let latestPaidMs = Number(record.lastJob?.kind === 'paid' ? record.lastJob?.at : 0) || 0;
 
   for (const ch of channels) {
-    const t = Date.parse(ch.updatedAt || ch.openedAt || ch.createdAt || '') || 0;
-    const st = String(ch.status || '').toLowerCase();
+    const rawT = ch.updatedAt || ch.at || ch.openedAt || ch.createdAt || 0;
+    const t = typeof rawT === 'number' ? rawT : (Date.parse(rawT) || 0);
+    const st = String(ch.status || ch.kind || '').toLowerCase();
     if (st === 'settled' || st === 'paid') {
       if (t >= twoHoursAgo) paid2h++;
       if (t > latestPaidMs) latestPaidMs = t;
     } else if (st === 'refunded' || st === 'timeout' || st === 'timedout') {
       if (t >= twoHoursAgo) refunded2h++;
     } else if (st === 'open' || st === 'pendingack' || st === 'settling') {
-      inFlight++;
+      if (!record.work?.inFlight) inFlight++;
       if (t > 0 && t <= thirtyMinAgo) stuck30m++;
     }
   }
@@ -150,11 +153,14 @@ function summarizeFlopscan(record, nowMs = Date.now()) {
   return {
     active: record.isActive !== false,
     blacklisted: Boolean(record.blacklisted),
+    available: !record.availability || record.availability === 'available',
+    strikes: Number(record.strikes || 0),
     lease: record.calibration?.leaseState || 'active',
     paid2h,
     refunded2h,
     inFlight,
     stuck30m,
+    settledTotal: Number(record.work?.settled || 0),
     lastPaidMin: latestPaidMs > 0 ? Math.round((nowMs - latestPaidMs) / 60000) : Infinity
   };
 }
@@ -170,41 +176,76 @@ function scoreMiner(fsStats) {
   }
   score -= 2 * (fsStats.inFlight || 0);
   score -= 5 * (fsStats.stuck30m || 0);
+  if (fsStats.strikes > 0) score -= 10 * fsStats.strikes;
+  if (!fsStats.available) score -= 20;
   return score;
 }
 
-async function rankBestMiners(miners, explorerUrl = config.network.chainExplorer) {
-  if (!Array.isArray(miners) || miners.length <= 1) return miners || [];
-  const head = miners.slice(0, 6);
+async function probeMinerEndpoint(endpoint) {
+  try {
+    const clean = String(endpoint || '').replace(/\/+$/, '');
+    if (!clean) return false;
+    const res = await fetch(`${clean}/health`, { signal: AbortSignal.timeout(3000) });
+    return res.status < 500;
+  } catch {
+    return false;
+  }
+}
+
+async function rankBestMiners(miners, explorerUrl = config.network.chainExplorer, { attachStats = false, probeLimit = 16 } = {}) {
+  if (!Array.isArray(miners) || !miners.length) return [];
+  const head = miners.slice(0, probeLimit);
   const statsMap = new Map();
 
-  await Promise.allSettled(head.map(async (m) => {
-    try {
-      const res = await fetch(`${explorerUrl}/api/miners/${m.miner}`, { signal: AbortSignal.timeout(4000) });
-      if (res.ok) {
-        const j = await res.json();
-        const stats = summarizeFlopscan(j?.data || j);
-        if (stats) statsMap.set(m.miner, stats);
-      }
-    } catch {}
-  }));
+  for (let i = 0; i < head.length; i += 6) {
+    await Promise.allSettled(head.slice(i, i + 6).map(async (m) => {
+      try {
+        const res = await fetch(`${explorerUrl}/api/miners/${m.miner}`, { signal: AbortSignal.timeout(5000) });
+        if (res.ok) {
+          const j = await res.json();
+          const stats = summarizeFlopscan(j?.data || j);
+          if (stats) statsMap.set(m.miner, stats);
+        }
+      } catch {}
+    }));
+  }
 
   const healthy = miners.filter((m) => {
     const st = statsMap.get(m.miner);
     if (!st) return true;
-    if (!st.active || st.blacklisted || st.lease !== 'active') return false;
+    if (!st.active || st.blacklisted || !st.available || st.lease !== 'active') return false;
     if (st.refunded2h > 0 && st.refunded2h >= st.paid2h) return false;
     return true;
   });
 
-  const pool = healthy.length ? healthy : miners.slice();
+  const pool = (healthy.length ? healthy : miners.slice()).map((m) => (
+    attachStats ? { ...m, _stats: statsMap.get(m.miner) || null } : m
+  ));
   pool.sort((a, b) => {
+    const stA = statsMap.get(a.miner);
+    const stB = statsMap.get(b.miner);
+    // Ưu tiên miner đã kiểm tra sức khỏe trên FlopScan lên trước miner chưa kiểm tra
+    if (Boolean(stA) !== Boolean(stB)) return stB ? 1 : -1;
     const escA = Number(a.minEscrowFlop || 1);
     const escB = Number(b.minEscrowFlop || 1);
     if (escA !== escB) return escA - escB;
-    return scoreMiner(statsMap.get(b.miner)) - scoreMiner(statsMap.get(a.miner));
+    return scoreMiner(stB) - scoreMiner(stA);
   });
   return pool;
+}
+
+async function pickStrictAutoFarmMiner(miners, explorerUrl = config.network.chainExplorer) {
+  const ranked = await rankBestMiners(miners, explorerUrl, { attachStats: true, probeLimit: 24 });
+  for (const m of ranked) {
+    const st = m._stats;
+    if (!st) continue;
+    if (!st.active || st.blacklisted || !st.available || st.lease !== 'active' || st.strikes > 0) continue;
+    if (st.paid2h < 2 || st.lastPaidMin > 45 || st.stuck30m > 3) continue;
+    if (st.refunded2h > 0 && st.paid2h < st.refunded2h * 3) continue;
+    const alive = await probeMinerEndpoint(m.endpoint);
+    if (alive) return { miner: m, stats: st };
+  }
+  return null;
 }
 
 function mapGatewayErrorStatus(statusCode) {
@@ -252,6 +293,32 @@ async function estimateForceOpenFeeFlop(api, senderSs58, escrowFlop = 5) {
     return Number(formatFlop(BigInt(info.partialFee.toString()), 18, 6));
   } catch {
     return null;
+  }
+}
+
+async function estimateSessionFeeBreakdown(api, senderSs58, escrowFlop = 5) {
+  try {
+    const z = '0x' + '0'.repeat(64);
+    const sig = '0x' + '0'.repeat(128);
+    const foTx = api.tx.computeChannel.forceOpen(
+      senderSs58, z, z, z, 'BF16', z,
+      { maxTurns: 1, maxDuration: 1200, reattestEvery: 1 },
+      flopToRaw(escrowFlop),
+      Date.now()
+    );
+    const stTx = api.tx.computeChannel.settle(z, z, 1000, z, sig, null, []);
+    const [foInfo, stInfo] = await Promise.all([
+      foTx.paymentInfo(senderSs58),
+      stTx.paymentInfo(senderSs58).catch(() => null)
+    ]);
+    const forceOpenFeeFlop = Number(formatFlop(BigInt(foInfo.partialFee.toString()), 18, 6));
+    const settleFeeFlop = stInfo ? Number(formatFlop(BigInt(stInfo.partialFee.toString()), 18, 6)) : null;
+    const totalNetworkFeeFlop = settleFeeFlop != null
+      ? Number((forceOpenFeeFlop + settleFeeFlop).toFixed(6))
+      : forceOpenFeeFlop;
+    return { forceOpenFeeFlop, settleFeeFlop, totalNetworkFeeFlop };
+  } catch {
+    return { forceOpenFeeFlop: null, settleFeeFlop: null, totalNetworkFeeFlop: null };
   }
 }
 
@@ -438,6 +505,9 @@ module.exports = {
   summarizeFlopscan,
   scoreMiner,
   rankBestMiners,
+  probeMinerEndpoint,
+  pickStrictAutoFarmMiner,
   estimateForceOpenFeeFlop,
+  estimateSessionFeeBreakdown,
   MAX_SAFE_FEE_FLOP
 };

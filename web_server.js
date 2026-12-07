@@ -14,7 +14,7 @@ const {
 const { loadIdentity } = require('./technocore_signer');
 const { generateAgentIdentity } = require('./generate_agent');
 const { claimWithRetry, getFaucetLimits, checkAndAutoClaim } = require('./faucet_claim');
-const { runRealInferenceSession, fetchReadyMiners, loadGatewayKey, estimateForceOpenFeeFlop, MAX_SAFE_FEE_FLOP } = require('./run_inference');
+const { runRealInferenceSession, fetchReadyMiners, loadGatewayKey, rankBestMiners, pickStrictAutoFarmMiner, estimateForceOpenFeeFlop, estimateSessionFeeBreakdown, MAX_SAFE_FEE_FLOP } = require('./run_inference');
 
 const HOST = config.web.host;
 const PORT = config.web.port;
@@ -85,19 +85,32 @@ const autoFaucetState = {
   lastMessage: 'Đang tắt'
 };
 
+let autoFarmTimer = null;
+let autoFarmBusy = false;
+const autoFarmState = {
+  enabled: false,
+  intervalMinutes: 3,
+  lastCheckAt: null,
+  lastAction: 'idle',
+  lastMessage: 'Đang tắt'
+};
+
 async function runAutoFaucetTick() {
   if (!autoFaucetState.enabled || autoFaucetBusy || activeJob.running) return;
   autoFaucetBusy = true;
   try {
     const id = ensureIdentity();
+    appendJobLog('[Auto-Faucet] Đang kiểm tra điều kiện claim Faucet...');
     const out = await checkAndAutoClaim(id, { getApi: getSharedApi });
     autoFaucetState.lastCheckAt = new Date().toISOString();
     autoFaucetState.lastAction = out.action;
     autoFaucetState.lastMessage = out.message;
+    appendJobLog(`[Auto-Faucet] ${out.action}: ${out.message}`);
   } catch (e) {
     autoFaucetState.lastCheckAt = new Date().toISOString();
     autoFaucetState.lastAction = 'error';
     autoFaucetState.lastMessage = e.message;
+    appendJobLog(`[Auto-Faucet] Lỗi: ${e.message}`);
   } finally {
     autoFaucetBusy = false;
   }
@@ -110,13 +123,132 @@ function setAutoFaucet(enabled, intervalMinutes = 3) {
   if (autoFaucetTimer) { clearInterval(autoFaucetTimer); autoFaucetTimer = null; }
   if (autoFaucetState.enabled) {
     autoFaucetState.lastMessage = `Đang theo dõi Faucet (mỗi ${mins} phút)...`;
+    appendJobLog(`[Auto-Faucet] Đã BẬT (chu kỳ ${mins} phút).`);
     autoFaucetTimer = setInterval(runAutoFaucetTick, mins * 60 * 1000);
     runAutoFaucetTick();
   } else {
     autoFaucetState.lastAction = 'idle';
     autoFaucetState.lastMessage = 'Đang tắt';
+    appendJobLog('[Auto-Faucet] Đã TẮT.');
   }
   return { ok: true, autoFaucet: autoFaucetState };
+}
+
+async function runAutoFarmTick() {
+  if (!autoFarmState.enabled || autoFarmBusy || activeJob.running) return;
+  autoFarmBusy = true;
+  try {
+    const id = ensureIdentity();
+    const api = await getSharedApi();
+
+    // 1. Kiểm tra channel đang mở/chờ trên FlopScan: tự thu hồi nếu hết hạn, tạm dừng nếu còn đang chờ
+    const exp = await fetchJson(`${config.network.chainExplorer}/api/compute-channels?agent=${id.ss58Address}&limit=50`, 8000);
+    const pending = Array.isArray(exp?.data)
+      ? exp.data.filter((c) => ['open', 'pendingack', 'settling'].includes(String(c.status || '').toLowerCase()))
+      : [];
+    if (pending.length) {
+      const pair = await getKeypair(id);
+      const curBlock = (await api.rpc.chain.getHeader()).number.toNumber();
+      let stillLocked = false;
+      for (const ch of pending) {
+        const r = await recoverChannelOnChain(api, pair, curBlock, ch.channelId).catch(() => null);
+        if (r?.status === 'recovered') {
+          cachedExplorerChannels = null;
+          appendJobLog(`[Auto-Farm] Đã thu hồi ${r.escrowStr} FLOP từ channel kẹt (${r.method}).`);
+        } else if (r?.status === 'waiting') {
+          stillLocked = true;
+        }
+      }
+      if (stillLocked) {
+        autoFarmState.lastCheckAt = new Date().toISOString();
+        autoFarmState.lastAction = 'waiting_pending_channel';
+        autoFarmState.lastMessage = 'Đang có channel chưa hết hạn — tạm dừng mở thêm để tránh LOCKED FLOP.';
+        appendJobLog(`[Auto-Farm] ${autoFarmState.lastMessage}`);
+        return;
+      }
+    }
+
+    // 2. Đo phí gas thực tế (siết chặt <= MAX_SAFE_FEE_FLOP = 0.1 FLOP)
+    const rawMiners = await fetchReadyMiners();
+    if (!rawMiners.length) {
+      autoFarmState.lastCheckAt = new Date().toISOString();
+      autoFarmState.lastAction = 'no_miners';
+      autoFarmState.lastMessage = 'Không có miner sẵn sàng từ indexer.';
+      appendJobLog(`[Auto-Farm] ${autoFarmState.lastMessage}`);
+      return;
+    }
+
+    // 3. Siết chặt chọn Miner: phải settled >= 2 lần/2h, lastPaid <= 30p, stuck30m=0, strikes=0 & /health sống
+    const picked = await pickStrictAutoFarmMiner(rawMiners);
+    if (!picked) {
+      autoFarmState.lastCheckAt = new Date().toISOString();
+      autoFarmState.lastAction = 'no_strict_miner';
+      autoFarmState.lastMessage = 'Chưa có miner đạt chuẩn an toàn (settled>=2/2h, gần nhất<=30p, không kẹt, HTTP sống).';
+      appendJobLog(`[Auto-Farm] ${autoFarmState.lastMessage}`);
+      return;
+    }
+
+    const { miner: target, stats } = picked;
+    const minNeed = Number(target.minEscrowFlop || 5);
+    const estFee = await estimateForceOpenFeeFlop(api, id.ss58Address, minNeed);
+    if (estFee === null || estFee > MAX_SAFE_FEE_FLOP) {
+      autoFarmState.lastCheckAt = new Date().toISOString();
+      autoFarmState.lastAction = 'gas_fee_too_high';
+      autoFarmState.lastMessage = estFee === null
+        ? 'Không đo được phí gas — tạm hoãn để an toàn.'
+        : `Phí gas đang cao (${estFee.toFixed(4)} > ${MAX_SAFE_FEE_FLOP} FLOP) — tạm hoãn.`;
+      appendJobLog(`[Auto-Farm] ${autoFarmState.lastMessage}`);
+      return;
+    }
+
+    // 4. Kiểm tra số dư đủ escrow + 1.5x phí + 0.25 FLOP dự phòng settle
+    const freeFlop = Number(formatFlop(await getFreeBalanceRaw(api, id.ss58Address), 18, 4));
+    const needTotal = minNeed + estFee * 1.5 + 0.25;
+    if (freeFlop < needTotal) {
+      autoFarmState.lastCheckAt = new Date().toISOString();
+      autoFarmState.lastAction = 'insufficient_balance';
+      autoFarmState.lastMessage = `Số dư ${freeFlop.toFixed(2)} FLOP < cần ${needTotal.toFixed(2)} FLOP (escrow ${minNeed} + dự phòng phí).`;
+      appendJobLog(`[Auto-Farm] ${autoFarmState.lastMessage}`);
+      return;
+    }
+
+    // 5. Đạt mọi điều kiện -> chạy 1 phiên Inference & Settle
+    autoFarmState.lastCheckAt = new Date().toISOString();
+    autoFarmState.lastAction = 'auto_farming';
+    autoFarmState.lastMessage = `Đạt chuẩn! Mở phiên với miner ${target.miner.slice(0, 10)}... (paid2h=${stats.paid2h}, gas=${estFee.toFixed(4)})`;
+    appendJobLog(`[Auto-Farm] ${autoFarmState.lastMessage}`);
+    startJob('Auto-Farm Inference (An toàn)', () => runRealInferenceSession({
+      minerObj: target,
+      escrowFlop: minNeed,
+      maxFeeFlop: MAX_SAFE_FEE_FLOP,
+      prompt: 'Explain Proof-of-Useful-Inference in one short sentence.'
+    }));
+  } catch (e) {
+    autoFarmState.lastCheckAt = new Date().toISOString();
+    autoFarmState.lastAction = 'error';
+    autoFarmState.lastMessage = e.message;
+    appendJobLog(`[Auto-Farm] Lỗi: ${e.message}`);
+  } finally {
+    autoFarmBusy = false;
+  }
+}
+
+function setAutoFarm(enabled, intervalMinutes = 3) {
+  const mins = Math.min(60, Math.max(2, Math.floor(Number(intervalMinutes) || 3)));
+  autoFarmState.enabled = Boolean(enabled);
+  autoFarmState.intervalMinutes = mins;
+  if (autoFarmTimer) { clearInterval(autoFarmTimer); autoFarmTimer = null; }
+  if (autoFarmState.enabled) {
+    autoFarmState.lastMessage = `Đang theo dõi (mỗi ${mins} phút, gas <= ${MAX_SAFE_FEE_FLOP} FLOP)...`;
+    appendJobLog(`[Auto-Farm] Đã BẬT (chu kỳ ${mins} phút, gas <= ${MAX_SAFE_FEE_FLOP} FLOP, siết lọc miner).`);
+    autoFarmTimer = setInterval(runAutoFarmTick, mins * 60 * 1000);
+    runAutoFarmTick();
+  } else {
+    autoFarmState.lastAction = 'idle';
+    autoFarmState.lastMessage = 'Đang tắt';
+    appendJobLog('[Auto-Farm] Đã TẮT.');
+  }
+  return { ok: true, autoFarm: autoFarmState };
 }
 
 async function recoverChannelOnChain(api, pair, curBlock, chId) {
@@ -340,12 +472,12 @@ async function getFullState() {
   const chainPromise = (async () => {
     try {
       const api = await getSharedApi();
-      const [header, account, freeRaw, voucherRaw, estimatedFeeFlop] = await Promise.all([
+      const [header, account, freeRaw, voucherRaw, feeBreakdown] = await Promise.all([
         api.rpc.chain.getHeader(),
         api.query.system.account(identity.ss58Address),
         getFreeBalanceRaw(api, identity.ss58Address),
         getAgentVoucherBalanceRaw(api, identity.ss58Address),
-        estimateForceOpenFeeFlop(api, identity.ss58Address, 5)
+        estimateSessionFeeBreakdown(api, identity.ss58Address, 5)
       ]);
       let campaignActive = config.voucher.campaignLive;
       let cutoffBlock = config.voucher.startBlock;
@@ -365,7 +497,9 @@ async function getFullState() {
         nonce: account.nonce.toNumber(),
         balanceFlop: Number(formatFlop(freeRaw, 18, 4)),
         voucherFlop: Number(formatFlop(voucherRaw, 18, 4)),
-        estimatedFeeFlop,
+        estimatedFeeFlop: feeBreakdown.forceOpenFeeFlop,
+        settleFeeFlop: feeBreakdown.settleFeeFlop,
+        totalNetworkFeeFlop: feeBreakdown.totalNetworkFeeFlop,
         maxSafeFeeFlop: MAX_SAFE_FEE_FLOP,
         campaignActive,
         cutoffBlock
@@ -463,6 +597,7 @@ async function getFullState() {
       claims: [...localClaims].reverse().map(normalizeClaimEntry)
     },
     autoFaucet: autoFaucetState,
+    autoFarm: autoFarmState,
     job: activeJob
   };
 }
@@ -537,15 +672,17 @@ function createWebServer() {
       try {
         const identity = ensureIdentity();
         const api = await getSharedApi();
-        const [header, account, estimatedFeeFlop] = await Promise.all([
+        const [header, account, feeBreakdown] = await Promise.all([
           api.rpc.chain.getHeader(),
           api.query.system.account(identity.ss58Address),
-          estimateForceOpenFeeFlop(api, identity.ss58Address, 5)
+          estimateSessionFeeBreakdown(api, identity.ss58Address, 5)
         ]);
         return sendJson(res, 200, {
           block: header.number.toNumber(),
           nonce: account.nonce.toNumber(),
-          estimatedFeeFlop,
+          estimatedFeeFlop: feeBreakdown.forceOpenFeeFlop,
+          settleFeeFlop: feeBreakdown.settleFeeFlop,
+          totalNetworkFeeFlop: feeBreakdown.totalNetworkFeeFlop,
           maxSafeFeeFlop: MAX_SAFE_FEE_FLOP,
           updatedAt: new Date().toISOString()
         });
@@ -614,6 +751,13 @@ function createWebServer() {
       return sendJson(res, 200, setAutoFaucet(next, body.intervalMinutes));
     }
 
+    if (req.method === 'POST' && u.pathname === '/api/action/auto-farm') {
+      let body = {};
+      try { body = await readBody(req); } catch {}
+      const next = body.enabled !== undefined ? Boolean(body.enabled) : !autoFarmState.enabled;
+      return sendJson(res, 200, setAutoFarm(next, body.intervalMinutes));
+    }
+
     if (req.method === 'POST' && u.pathname === '/api/action/inference') {
       let body;
       try { body = await readBody(req); } catch (e) { return sendJson(res, 400, { error: e.message }); }
@@ -647,9 +791,11 @@ function createWebServer() {
           let prompt = i === 1 && body.prompt ? body.prompt : undefined;
 
           if (autoRandom || i > 1) {
-            const miners = await fetchReadyMiners();
-            if (miners.length) {
-              minerObj = miners[Math.floor(Math.random() * miners.length)];
+            const rawMiners = await fetchReadyMiners();
+            const ranked = await rankBestMiners(rawMiners);
+            const topPool = ranked.slice(0, 5);
+            if (topPool.length) {
+              minerObj = topPool[Math.floor(Math.random() * topPool.length)];
               escrowFlop = Number(minerObj.minEscrowFlop || 0.9);
             }
             prompt = randomPrompts[Math.floor(Math.random() * randomPrompts.length)];
@@ -660,10 +806,12 @@ function createWebServer() {
             model: body.model || undefined,
             escrowFlop,
             prompt,
-            forceDirect: Boolean(body.forceDirect)
+            forceDirect: Boolean(body.forceDirect),
+            allowHighFee: Boolean(body.allowHighFee),
+            maxFeeFlop: body.maxFeeFlop != null ? Number(body.maxFeeFlop) : 1.0
           });
           results.push(res);
-          const stopStatuses = new Set(['insufficient_balance_for_escrow', 'awaiting_faucet_grant', 'unauthorized', 'insufficient_funds', 'model_not_found']);
+          const stopStatuses = new Set(['insufficient_balance_for_escrow', 'awaiting_faucet_grant', 'gas_fee_too_high', 'unauthorized', 'insufficient_funds', 'model_not_found']);
           if (stopStatuses.has(res.status)) {
             console.log(`Dừng batch sớm do trạng thái: ${res.status}.`);
             break;
