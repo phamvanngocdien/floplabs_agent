@@ -18,7 +18,7 @@ const HISTORY_FILE = path.join(__dirname, 'claim_history.json');
 const STATE_FILE = path.join(__dirname, 'faucet_state.json');
 const MAX_HISTORY_ENTRIES = 100;
 const CAP_REASONS = new Set(['agent_daily_cap', 'daily_cap', 'agent_spend_missing']);
-const CLAIM_SPACING_MS = 60000;
+const CLAIM_SPACING_MS = 30000;
 const FAUCET_ATTEMPTS = 4;
 
 function nextClaimNonce(nowMs = Date.now(), floor = 0n) {
@@ -123,14 +123,14 @@ function decideRetry(apiRes, attempt = 1, maxAttempts = FAUCET_ATTEMPTS, default
   }
 
   if (code === 503 || !code || reasonCode === 'faucet_busy' || reasonCode === 'signing_held') {
-    const isBusy = reasonCode === 'faucet_busy' || reasonCode === 'signing_held';
+    const isBusy = code === 503 || reasonCode === 'faucet_busy' || reasonCode === 'signing_held';
     return {
       retry: attempt < maxAttempts && reasonCode !== 'signing_held',
       waitMs: defaultDelayMs,
       cooldownUntil: null,
       bumpNonce: isBusy,
       keepNonce: !isBusy,
-      reason: reasonCode || 'service_or_network'
+      reason: reasonCode || (code === 503 ? 'claim_queue_or_low_balance' : 'service_or_network')
     };
   }
 
@@ -178,31 +178,51 @@ async function claimViaDirectAgentApi(identity, { nonce = readPendingNonce() || 
   writePendingNonce(nonce);
   try {
     let { body } = buildClaim(identity, { nonce });
-    let res = await fetchJsonResponse(config.faucet.base + config.faucet.agentClaimPath, { method: 'POST', body, timeoutMs: 30000 });
+    let res = await fetchJsonResponse(config.faucet.base + config.faucet.agentClaimPath, {
+      method: 'POST',
+      body,
+      timeoutMs: 30000
+    });
     if (res.statusCode === 401) {
       ({ body } = buildClaim(identity, { wrap: true, nonce: body.nonce }));
-      res = await fetchJsonResponse(config.faucet.base + config.faucet.agentClaimPath, { method: 'POST', body, timeoutMs: 30000 });
+      res = await fetchJsonResponse(config.faucet.base + config.faucet.agentClaimPath, {
+        method: 'POST',
+        body,
+        timeoutMs: 30000
+      });
     }
     if (res.statusCode === 409) {
       const raised = nextClaimNonce(Date.now(), nonceFloorFrom(res.body) ?? BigInt(body.nonce));
       console.log('-> Nonce cũ bị từ chối (409), tự nâng nonce và gửi lại...');
       writePendingNonce(raised);
       ({ body } = buildClaim(identity, { nonce: raised }));
-      res = await fetchJsonResponse(config.faucet.base + config.faucet.agentClaimPath, { method: 'POST', body, timeoutMs: 30000 });
+      res = await fetchJsonResponse(config.faucet.base + config.faucet.agentClaimPath, {
+        method: 'POST',
+        body,
+        timeoutMs: 30000
+      });
     }
     const j = res.json || {};
     const reasonCode = j.reason || j.error || j.code || '';
+    const ok = res.statusCode === 200 || res.statusCode === 201;
     const msg = explain(res.statusCode, j, res.body);
-    console.log(`-> ${msg}${res.retryAfter ? ` (Retry-After: ${res.retryAfter}s)` : ''}`);
+    if (ok) {
+      console.log(`-> *** GRANT LANDED *** +${j.amount ?? '?'} FLOP | Tx: ${j.txHash ?? 'pending'} (${j.tier || 'agent'})`);
+    } else {
+      console.log(`-> ${msg}${res.retryAfter ? ` (Retry-After: ${res.retryAfter}s)` : ''}`);
+    }
     return {
-      success: res.statusCode === 200 || res.statusCode === 201,
+      success: ok,
       statusCode: res.statusCode,
       reasonCode,
+      amount: j.amount ?? null,
+      txHash: j.txHash ?? null,
+      tier: j.tier ?? null,
       nonce: body.nonce,
       retryAfter: res.retryAfter || null,
       nextEligibleAt: j.nextEligibleAt || null,
       nextFreeAt: j.nextFreeAt || null,
-      message: msg,
+      message: ok && j.amount ? `GRANT LANDED +${j.amount} FLOP${j.txHash ? ` (${String(j.txHash).slice(0, 14)}...)` : ''}` : msg,
       body: res.body
     };
   } catch (err) {
@@ -314,6 +334,8 @@ async function claimAll(identity = loadIdentity(), { force = false, useTechnocor
     agentApi: api.success ? 'paid_or_accepted' : `failed:${api.statusCode ?? 'net'}`,
     statusCode: api.statusCode ?? null,
     reasonCode: api.reasonCode || null,
+    amount: api.amount ?? null,
+    txHash: api.txHash ?? null,
     retryAfter: api.retryAfter ?? null,
     cooldownUntil,
     reason: api.message,
@@ -322,10 +344,14 @@ async function claimAll(identity = loadIdentity(), { force = false, useTechnocor
   return { api, tc };
 }
 
-async function claimWithRetry(identity = loadIdentity(), { maxAttempts = FAUCET_ATTEMPTS, delayMs = CLAIM_SPACING_MS, force = false, patient = false } = {}) {
+async function claimWithRetry(identity = loadIdentity(), { maxAttempts = FAUCET_ATTEMPTS, delayMs = CLAIM_SPACING_MS, force = false, patient = false, shouldStop } = {}) {
   let res;
   let nonce = readPendingNonce() || nextClaimNonce();
   for (let i = 1; i <= maxAttempts; i++) {
+    if (shouldStop?.()) {
+      console.log('[FAUCET] Đã nhận lệnh dừng polling.');
+      return res || { api: { success: false, stopped: true, message: 'Đã dừng theo yêu cầu' }, tc: { skipped: true } };
+    }
     res = await claimAll(identity, { force: force || i > 1, useTechnocore: false, nonce });
     if (res.api.skippedCooldown || res.api.success) return res;
     const decision = decideRetry(res.api, i, maxAttempts, delayMs, { patient });
@@ -340,16 +366,17 @@ async function claimWithRetry(identity = loadIdentity(), { maxAttempts = FAUCET_
       return res;
     }
     if (decision.bumpNonce) {
-      nonce = nextClaimNonce(Date.now(), BigInt(res.api.nonce || nonce));
+      nonce = nextClaimNonce(Date.now(), BigInt(res.api.nonce || nonce) + 1n);
       writePendingNonce(nonce);
     }
-    console.log(`[RETRY ${i}/${maxAttempts - 1}] Nhịp an toàn ${Math.round(decision.waitMs / 1000)}s (${decision.reason})...`);
+    const maxLabel = Number.isFinite(maxAttempts) ? `/${maxAttempts}` : '';
+    console.log(`[RETRY ${i}${maxLabel}] Tăng nonce & chờ nhịp an toàn ${Math.round(decision.waitMs / 1000)}s (${decision.reason})...`);
     await new Promise((r) => setTimeout(r, decision.waitMs));
   }
   return res;
 }
 
-async function checkAndAutoClaim(identity = loadIdentity(), { getApi } = {}) {
+async function checkAndAutoClaim(identity = loadIdentity(), { getApi, shouldStop, maxAttempts = 120 } = {}) {
   const cu = getActiveCooldown();
   if (cu) {
     const remMs = Math.max(0, new Date(cu).getTime() - Date.now());
@@ -388,7 +415,12 @@ async function checkAndAutoClaim(identity = loadIdentity(), { getApi } = {}) {
     return { action: 'balance_sufficient', balanceFlop, message: `Số dư đủ (${balanceFlop.toFixed(4)} >= ${config.faucet.minBalanceFlop} FLOP)` };
   }
 
-  const res = await claimWithRetry(identity, { maxAttempts: 2, delayMs: CLAIM_SPACING_MS, patient: false });
+  const res = await claimWithRetry(identity, {
+    maxAttempts,
+    delayMs: CLAIM_SPACING_MS,
+    patient: false,
+    shouldStop
+  });
   return {
     action: res.api.success ? 'claimed' : 'claim_failed',
     balanceFlop,

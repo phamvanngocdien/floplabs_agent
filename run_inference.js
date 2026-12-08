@@ -1,5 +1,5 @@
 /**
- * Inference (mua compute) trên FLOP Testnet - SDK 0.14.0 (spec 1014042).
+ * Inference (mua compute) trên FLOP Testnet - SDK 0.16.0 (spec 1014049).
  * Hỗ trợ 3 luồng thật:
  *  1. Testnet Gateway OpenAI API (nếu có FLOP_API_KEY hoặc CLI key cache).
  *  2. Direct Compute Channel qua Miner Indexer (https://flop.tensormesh.app) + `sdk.runDirectSession`
@@ -240,7 +240,8 @@ async function pickStrictAutoFarmMiner(miners, explorerUrl = config.network.chai
     const st = m._stats;
     if (!st) continue;
     if (!st.active || st.blacklisted || !st.available || st.lease !== 'active' || st.strikes > 0) continue;
-    if (st.paid2h < 2 || st.lastPaidMin > 45 || st.stuck30m > 3) continue;
+    if (st.paid2h < 2 || st.lastPaidMin > 45) continue;
+    if (st.stuck30m > Math.max(3, Math.floor(st.paid2h / 3))) continue;
     if (st.refunded2h > 0 && st.paid2h < st.refunded2h * 3) continue;
     const alive = await probeMinerEndpoint(m.endpoint);
     if (alive) return { miner: m, stats: st };
@@ -299,26 +300,22 @@ async function estimateForceOpenFeeFlop(api, senderSs58, escrowFlop = 5) {
 async function estimateSessionFeeBreakdown(api, senderSs58, escrowFlop = 5) {
   try {
     const z = '0x' + '0'.repeat(64);
-    const sig = '0x' + '0'.repeat(128);
     const foTx = api.tx.computeChannel.forceOpen(
       senderSs58, z, z, z, 'BF16', z,
       { maxTurns: 1, maxDuration: 1200, reattestEvery: 1 },
       flopToRaw(escrowFlop),
       Date.now()
     );
-    const stTx = api.tx.computeChannel.settle(z, z, 1000, z, sig, null, []);
-    const [foInfo, stInfo] = await Promise.all([
+    const toTx = api.tx.computeChannel.timeout(z);
+    const [foInfo, toInfo] = await Promise.all([
       foTx.paymentInfo(senderSs58),
-      stTx.paymentInfo(senderSs58).catch(() => null)
+      toTx.paymentInfo(senderSs58).catch(() => null)
     ]);
     const forceOpenFeeFlop = Number(formatFlop(BigInt(foInfo.partialFee.toString()), 18, 6));
-    const settleFeeFlop = stInfo ? Number(formatFlop(BigInt(stInfo.partialFee.toString()), 18, 6)) : null;
-    const totalNetworkFeeFlop = settleFeeFlop != null
-      ? Number((forceOpenFeeFlop + settleFeeFlop).toFixed(6))
-      : forceOpenFeeFlop;
-    return { forceOpenFeeFlop, settleFeeFlop, totalNetworkFeeFlop };
+    const recoverFeeFlop = toInfo ? Number(formatFlop(BigInt(toInfo.partialFee.toString()), 18, 6)) : null;
+    return { forceOpenFeeFlop, recoverFeeFlop };
   } catch {
-    return { forceOpenFeeFlop: null, settleFeeFlop: null, totalNetworkFeeFlop: null };
+    return { forceOpenFeeFlop: null, recoverFeeFlop: null };
   }
 }
 

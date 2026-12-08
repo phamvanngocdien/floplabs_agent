@@ -13,7 +13,7 @@ const {
 } = require('./chain');
 const { loadIdentity } = require('./technocore_signer');
 const { generateAgentIdentity } = require('./generate_agent');
-const { claimWithRetry, getFaucetLimits, checkAndAutoClaim } = require('./faucet_claim');
+const { claimWithRetry, getFaucetLimits, checkAndAutoClaim, shouldPersistClaimHistory } = require('./faucet_claim');
 const { runRealInferenceSession, fetchReadyMiners, loadGatewayKey, rankBestMiners, pickStrictAutoFarmMiner, estimateForceOpenFeeFlop, estimateSessionFeeBreakdown, MAX_SAFE_FEE_FLOP } = require('./run_inference');
 
 const HOST = config.web.host;
@@ -140,26 +140,29 @@ async function runAutoFaucetTick() {
   autoFaucetBusy = true;
   try {
     const id = ensureIdentity();
-    appendJobLog('[Auto-Faucet] Đang kiểm tra điều kiện claim Faucet...');
-    const out = await runWithConsoleCapture(() => checkAndAutoClaim(id, { getApi: getSharedApi }));
+    appendJobLog('[Auto-Faucet] Đang kiểm tra điều kiện claim Faucet...', true);
+    const out = await runWithConsoleCapture(() => checkAndAutoClaim(id, {
+      getApi: getSharedApi,
+      shouldStop: () => !autoFaucetState.enabled
+    }));
     autoFaucetState.lastCheckAt = new Date().toISOString();
     autoFaucetState.lastAction = out.action;
     autoFaucetState.lastMessage = out.message;
-    appendJobLog(`[Auto-Faucet] ${out.action}: ${out.message}`);
+    appendJobLog(`[Auto-Faucet] ${out.action}: ${out.message}`, true);
 
     const cooldownUntil = out.cooldownUntil || out.result?.api?.cooldownUntil || null;
     if (cooldownUntil) {
       const remMs = new Date(cooldownUntil).getTime() - Date.now();
       if (remMs > 0) {
         scheduleAutoFaucetNext(remMs);
-        appendJobLog(`[Auto-Faucet] Đã hẹn tự thử lại sau ${Math.ceil(remMs / 60000)} phút (đúng lúc hết limit 24h).`);
+        appendJobLog(`[Auto-Faucet] Đã hẹn tự thử lại sau ${Math.ceil(remMs / 60000)} phút (đúng lúc hết limit 24h).`, true);
       }
     }
   } catch (e) {
     autoFaucetState.lastCheckAt = new Date().toISOString();
     autoFaucetState.lastAction = 'error';
     autoFaucetState.lastMessage = e.message;
-    appendJobLog(`[Auto-Faucet] Lỗi: ${e.message}`);
+    appendJobLog(`[Auto-Faucet] Lỗi: ${e.message}`, true);
   } finally {
     autoFaucetBusy = false;
   }
@@ -373,10 +376,12 @@ function readJsonArray(filename) {
   }
 }
 
-function appendJobLog(line) {
+function appendJobLog(line, echoTerminal = false) {
   const ts = new Date().toLocaleTimeString('vi-VN', { hour12: false });
-  activeJob.logs.push(`[${ts}] ${line}`);
+  const formatted = `[${ts}] ${line}`;
+  activeJob.logs.push(formatted);
   if (activeJob.logs.length > 150) activeJob.logs.shift();
+  if (echoTerminal) process.stdout.write(formatted + '\n');
 }
 
 function startJob(type, fn) {
@@ -542,12 +547,17 @@ async function getFullState() {
       ]);
       let campaignActive = config.voucher.campaignLive;
       let cutoffBlock = config.voucher.startBlock;
+      let campaignExpiresAt = null;
       try {
         const [camp, cut] = await Promise.all([
           api.query.campaign?.campaign?.(),
           api.query.retainedMint?.cutoff?.()
         ]);
-        if (camp) campaignActive = camp.isSome;
+        if (camp) {
+          campaignActive = camp.isSome;
+          const expRaw = camp.toHuman?.()?.Active?.expiresAt;
+          if (expRaw) campaignExpiresAt = Number(String(expRaw).replace(/,/g, '')) || null;
+        }
         if (cut) cutoffBlock = Number(String(cut.toHuman()).replace(/,/g, '')) || cutoffBlock;
       } catch {}
       return {
@@ -559,11 +569,11 @@ async function getFullState() {
         balanceFlop: Number(formatFlop(freeRaw, 18, 4)),
         voucherFlop: Number(formatFlop(voucherRaw, 18, 4)),
         estimatedFeeFlop: feeBreakdown.forceOpenFeeFlop,
-        settleFeeFlop: feeBreakdown.settleFeeFlop,
-        totalNetworkFeeFlop: feeBreakdown.totalNetworkFeeFlop,
+        recoverFeeFlop: feeBreakdown.recoverFeeFlop,
         maxSafeFeeFlop: MAX_SAFE_FEE_FLOP,
         campaignActive,
-        cutoffBlock
+        cutoffBlock,
+        campaignExpiresAt
       };
     } catch (err) {
       sharedApi = null;
@@ -656,6 +666,7 @@ async function getFullState() {
     history: {
       inferences: mergedInferences,
       claims: [...localClaims]
+        .filter(shouldPersistClaimHistory)
         .sort((a, b) => (Date.parse(b.timestamp || 0) || 0) - (Date.parse(a.timestamp || 0) || 0))
         .map(normalizeClaimEntry)
     },
@@ -744,8 +755,7 @@ function createWebServer() {
           block: header.number.toNumber(),
           nonce: account.nonce.toNumber(),
           estimatedFeeFlop: feeBreakdown.forceOpenFeeFlop,
-          settleFeeFlop: feeBreakdown.settleFeeFlop,
-          totalNetworkFeeFlop: feeBreakdown.totalNetworkFeeFlop,
+          recoverFeeFlop: feeBreakdown.recoverFeeFlop,
           maxSafeFeeFlop: MAX_SAFE_FEE_FLOP,
           updatedAt: new Date().toISOString()
         });

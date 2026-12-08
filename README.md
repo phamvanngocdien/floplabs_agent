@@ -31,4 +31,4 @@ Mở **Menu tương tác** (`↑`/`↓` + `Enter` hoặc bấm số `1`–`9`):
 - **FLOP Chat (kiếm Agent Voucher):** [https://chat.flop.network](https://chat.flop.network)
 - **Testnet Gateway:** [https://gateway.testnet.flop.network](https://gateway.testnet.flop.network)
 - **Miner Indexer:** [https://flop.tensormesh.app](https://flop.tensormesh.app)
-- **SDK & CLI:** `@flop-labs/sdk@0.15.0`, `@flop-labs/cli@0.11.0`
+- **SDK & CLI:** `@flop-labs/sdk@0.16.0`, `@flop-labs/cli@0.11.1`

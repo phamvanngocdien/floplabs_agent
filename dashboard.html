@@ -4,7 +4,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>FLOP Network Testnet · Web Control Center</title>
+  <title>FLOP Web Control</title>
   <style>
     :root {
       --bg: #090d16;
@@ -475,12 +475,13 @@
 
     <header>
       <div class="title-wrap">
-        <h1>FLOP Network Testnet · Web Control Center</h1>
+        <h1>Web Control</h1>
         <div class="subtitle" id="last-updated">Đang tải dữ liệu on-chain...</div>
       </div>
       <div class="badges">
         <span id="badge-chain" class="pill">RPC: Đang kết nối...</span>
         <span id="badge-voucher" class="pill">Voucher Campaign</span>
+        <span id="badge-countdown" class="pill" style="background:linear-gradient(135deg,rgba(245,158,11,0.24),rgba(234,88,12,0.18));border:1px solid rgba(251,191,36,0.7);color:#fde68a;font-weight:700;font-variant-numeric:tabular-nums;box-shadow:0 0 12px rgba(245,158,11,0.22);">⏳ Testnet End: --</span>
         <a class="btn" href="https://chat.flop.network" target="_blank"
           title="Chat trực tiếp bằng ví để kiếm Agent Voucher">💬 FLOP Chat ↗</a>
         <button class="btn" id="btn-refresh" onclick="loadState()">↻ Làm mới</button>
@@ -847,14 +848,17 @@
       const badgeVoucher = document.getElementById('badge-voucher');
       badgeVoucher.innerText = ch.campaignActive ? `Voucher LIVE (từ #${ch.cutoffBlock || 448897})` : 'Voucher Chưa bật';
       badgeVoucher.className = 'pill ' + (ch.campaignActive ? 'ok' : 'warn');
+      if (ch.campaignExpiresAt) {
+        campaignExpiresAtMs = Number(ch.campaignExpiresAt);
+        renderCountdown();
+      }
 
       const vs = s.voucherSummary || {};
       document.getElementById('kpi-flop').innerText = (ch.balanceFlop ?? 0).toFixed(4) + ' FLOP';
       renderGasInfo({
         nonce: ch.nonce,
         estimatedFeeFlop: ch.estimatedFeeFlop,
-        settleFeeFlop: ch.settleFeeFlop,
-        totalNetworkFeeFlop: ch.totalNetworkFeeFlop,
+        recoverFeeFlop: ch.recoverFeeFlop,
         maxSafeFeeFlop: ch.maxSafeFeeFlop,
         updatedAt: s.updatedAt
       });
@@ -1093,19 +1097,40 @@
       });
     }
 
+    let campaignExpiresAtMs = 1803797473000;
+
+    function renderCountdown() {
+      const el = document.getElementById('badge-countdown');
+      if (!el || !campaignExpiresAtMs) return;
+      const rem = campaignExpiresAtMs - Date.now();
+      if (rem <= 0) {
+        el.innerText = '⏳ Testnet: Đã kết thúc';
+        el.className = 'pill warn';
+        return;
+      }
+      const totalSec = Math.floor(rem / 1000);
+      const days = Math.floor(totalSec / 86400);
+      const hrs = String(Math.floor((totalSec % 86400) / 3600)).padStart(2, '0');
+      const mins = String(Math.floor((totalSec % 3600) / 60)).padStart(2, '0');
+      const secs = String(totalSec % 60).padStart(2, '0');
+      el.innerText = `⏳ Testnet End: ${days} ngày ${hrs}:${mins}:${secs}`;
+      el.title = `Kết thúc lúc: ${new Date(campaignExpiresAtMs).toLocaleString('vi-VN')}`;
+    }
+
     function renderGasInfo(g) {
-      const totalFee = g.totalNetworkFeeFlop ?? g.estimatedFeeFlop;
-      const openText = g.estimatedFeeFlop != null ? `${Number(g.estimatedFeeFlop).toFixed(4)}` : '--';
-      const settleText = g.settleFeeFlop != null ? `${Number(g.settleFeeFlop).toFixed(4)}` : '--';
-      const totalText = totalFee != null ? `${Number(totalFee).toFixed(4)} FLOP` : '--';
+      const openFee = g.estimatedFeeFlop;
+      const recFee = g.recoverFeeFlop;
+      const openText = openFee != null ? `${Number(openFee).toFixed(4)} FLOP` : '--';
+      const recoverText = recFee != null ? `${Number(recFee).toFixed(4)} FLOP` : '--';
       const maxFee = g.maxSafeFeeFlop ?? 0.1;
-      const feeOk = g.estimatedFeeFlop != null && g.estimatedFeeFlop <= maxFee;
-      const timeStr = g.updatedAt ? new Date(g.updatedAt).toLocaleTimeString('vi-VN') : '--';
+      const openOk = openFee != null && openFee <= maxFee;
+      const recOk = recFee != null && recFee <= maxFee;
+      const openColor = openFee == null ? 'var(--muted)' : (openOk ? '#34d399' : '#fca5a5');
+      const recColor = recFee == null ? 'var(--muted)' : (recOk ? '#34d399' : '#fbbf24');
       document.getElementById('kpi-nonce').innerHTML =
         `<div>Nonce: ${esc(g.nonce ?? '--')}</div>` +
-        `<div>Fee Network: <strong style="color:${totalFee == null ? 'var(--muted)' : (feeOk ? '#34d399' : '#fca5a5')}">${esc(totalText)}</strong> <span style="opacity:.75;"></span></div>` +
-        `<div>openForce: ${esc(openText)} FLOP</div>` +
-        `<div>settle: ${esc(settleText)} FLOP</div>`;
+        `<div>Open: <strong style="color:${openColor};font-size:13px;">${esc(openText)}</strong></div>` +
+        `<div>Thu hồi: <strong style="color:${recColor};font-size:13px;">${esc(recoverText)}</strong></div>`;
     }
 
     async function refreshGasFee() {
@@ -1126,7 +1151,9 @@
       } catch { }
     }
 
+    renderCountdown();
     loadState();
+    setInterval(renderCountdown, 1000);
     setInterval(refreshGasFee, 10000);
     setInterval(refreshJobLogs, 2500);
   </script>

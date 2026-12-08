@@ -99,8 +99,8 @@ const { mapGatewayErrorStatus, promptFor, cleanReply, parseMinimumEscrow, summar
   assert.strictEqual(decideRetry({ success: false, statusCode: 429, reasonCode: 'agent_spend_missing' }, 1, 3).retry, false);
   assert.strictEqual(decideRetry({ success: false, statusCode: 403 }, 1, 3).retry, false);
   assert.strictEqual(decideRetry({ success: false, statusCode: 429, retryAfter: 300 }, 1, 3, 60000, { patient: true }).retry, true);
-  assert.strictEqual(decideRetry({ success: false, statusCode: 503 }, 1, 3, 60000).keepNonce, true);
-  assert.strictEqual(decideRetry({ success: false, statusCode: 503, reasonCode: 'faucet_busy' }, 1, 3, 60000).bumpNonce, true);
+  assert.strictEqual(decideRetry({ success: false, statusCode: 503 }, 1, 3, 30000).bumpNonce, true);
+  assert.strictEqual(decideRetry({ success: false, statusCode: 503, reasonCode: 'faucet_busy' }, 1, 3, 30000).bumpNonce, true);
 
   // 14. Tối ưu kiếm Voucher: promptFor (/no_think), cleanReply, parseMinimumEscrow, scoreMiner
   assert.strictEqual(promptFor('qwen/qwen3-14b', 'Hello'), 'Hello /no_think');
